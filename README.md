@@ -1,1 +1,68 @@
 # hlaut
+
+Typed decisions from [TypeSafe](https://typesafe.ai)'s Jev, for [Blood](https://blood-lang.org).
+
+You write the questions as a struct. The doc comments are what the model reads, and the answers come back in the same struct.
+
+```blood
+@derive(std.Json, hlaut.Options, Copy, Eq, Show)
+enum Team {
+    /// Payments, refunds and invoices
+    Billing,
+    /// Bugs or integration problems
+    Technical,
+    Other,
+}
+
+@derive(std.Json, hlaut.Rubric, Eq, Show)
+struct Triage {
+    /// The customer needs action within 24 hours
+    urgent: hlaut.Yes
+    /// What is the ticket about?
+    team: hlaut.Choice<Team>
+}
+
+let reply = hlaut.Jev.from_env()?.ask<Triage>(.Text { text: "I was charged twice." })?
+if reply.answers.urgent.is_yes(0.8) && reply.answers.team.value == Team.Billing { .. }
+```
+
+[`examples/triage.blood`](examples/triage.blood) is a whole program.
+
+> **Early.** The tests run against a fake server; it hasn't been used with the real API yet, and it doesn't retry.
+> Blood is pre-alpha, and **its TLS is unaudited**. Your API key travels over it, so use one you can afford to lose.
+>
+> Unofficial. Not affiliated with TypeSafe AI.
+
+| Field | Question | Answer |
+|---|---|---|
+| `hlaut.Yes` | yes or no (`noul` in the API) | `probability`, `is_yes(threshold)` |
+| `hlaut.Choice<E>` | one of the variants of `E` | `value`, `confidence`, `probabilities` |
+| `hlaut.Score<L>` | a scale; the variants of `L` are its levels, lowest first | `value` from 0, `confidence`, `probabilities` |
+
+A doc comment is part of the program here: change it, and you ask a different question.
+
+## Install
+
+`package.blood` of your program, then `blood pkg lock`:
+
+```blood
+Package {
+    name: "app"
+    toolchain: "0.0.22"
+    deps: [
+        Dep { name: "hlaut", source: .Git { url: "https://github.com/aoprisan/hlaut.git", rev: "PUT A COMMIT HERE" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    grants: [
+        Grant { via: ["hlaut", "http", "schedule"], caps: [.Clock] }
+        Grant { via: ["hlaut", "http", "tls"], caps: [.Fs] }
+        Grant { via: ["hlaut", "http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}
+```
+
+## Work on it
+
+`just ci` checks and tests. `just e2e` runs the example against a fake server on your machine. `just example "some text"` asks the real API and needs `TYPESAFE_API_KEY`. The plan is in [PLAN.md](PLAN.md).
+
+*Hlaut* is Old Norse for the blood of a sacrifice, which was sprinkled with twigs and may have been read for omens.

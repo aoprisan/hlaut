@@ -1,0 +1,114 @@
+/// One request and its answer. The only file that touches the network, and only through `http.Client`.
+namespace hlaut
+
+pub const BASE_URL: str = "https://api.typesafe.ai"
+pub const MODEL: str = "jev-latest"
+
+/// Where to ask, and as whom.
+pub struct Jev {
+    pub key: std.Redacted<str>
+    /// A gateway works too, see docs/wire.md section 9.
+    pub base_url: str = BASE_URL
+    pub model: str = MODEL
+    /// For one attempt.
+    pub timeout_ms: u64 = 10_000
+}
+
+pub fn Jev.new(key: str) -> Jev { Jev { key: std.Redacted.new(key.trim().clone()) } }
+
+/// Reads `TYPESAFE_API_KEY`, and `TYPESAFE_BASE_URL` and `TYPESAFE_DEFAULT_MODEL` if they are set.
+pub fn Jev.from_env() -> Jev needs { std.sys.Env } fails { Error } {
+    let .Some(key) = setting("TYPESAFE_API_KEY") else { fail .Setup { why: "TYPESAFE_API_KEY is not set" } }
+    let jev = Jev.new(key)
+    if setting("TYPESAFE_BASE_URL") is .Some(url) { jev.base_url = url.clone() }
+    if setting("TYPESAFE_DEFAULT_MODEL") is .Some(model) { jev.model = model.clone() }
+    jev
+}
+
+/// A blank variable counts as unset.
+priv fn setting(name: str) -> Option<str> needs { std.sys.Env } {
+    let .Some(value) = std.sys.Env.var(name) else { return .None }
+    if value.trim().is_empty() { .None } else { .Some(value.trim().clone()) }
+}
+
+/// What the questions are about.
+@derive(Eq, Show)
+pub enum State {
+    Text { text: str }
+    /// An object or array, already encoded: `.Json { json: std.json.encode(order) }`.
+    Json { json: str }
+}
+
+@derive(std.Json, Copy, Eq, Show, std.Default)
+pub struct Usage { pub input_tokens: u64 = 0, pub output_tokens: u64 = 0 }
+
+@derive(Eq, Show)
+pub struct Reply<T> {
+    pub answers: T
+    /// The exact version that answered, such as "jev-1.14.0".
+    pub model: str
+    pub usage: Usage
+    /// Quote it when you report a problem to TypeSafe.
+    pub request_id: Option<str>
+}
+
+/// Asks every question of `T` about `state`, once. It doesn't retry yet (PLAN.md, milestone 3).
+pub fn Jev.ask<T: Rubric + std.Json>(jev: Jev, state: State) -> Reply<T> needs { http.Client } fails { Error } {
+    let req = request(jev, request_body<T>(jev.model, state))?
+    let resp = try { http.Client.execute(req)? } catch {
+        http.ClientError.Request { kind, .. } => fail network_error(kind),
+        http.ClientError.Response { kind, .. } => fail .Network { why: "the response broke off: $kind" },
+    }
+    let id: Option<str> = match resp.header("x-typesafe-request-id") { .Some(id) => .Some(id.clone()), .None => .None }
+    let body = std.text.from_utf8_lossy(resp.bytes())
+    if !resp.is_ok() {
+        fail .Api { status: resp.status, message: error_message(resp.status, body), request_id: id, wait_ms: wait_hint(resp) }
+    }
+    read_reply<T>(body, id)?
+}
+
+/// The body of a request, as JSON text.
+pub fn request_body<T: Rubric>(model: str, state: State) -> str {
+    let about = match state { .Text { text } => std.json.encode(text), .Json { json } => json.clone() }
+    "{\"model\":${std.json.encode(model)},\"state\":$about,\"questions\":${questions_of<T>()}}"
+}
+
+@derive(std.Json)
+priv struct WireReply<T> { answers: T, model: str, usage: Usage = Usage {} }
+
+/// Reads the body of a successful response.
+pub fn read_reply<T: std.Json>(body: str, request_id: Option<str>) -> Reply<T> fails { Error } {
+    let reply = try { std.json.decode<WireReply<T>>(body)? } catch {
+        bad => fail .Unexpected { why: "the answer doesn't fit the rubric: $bad" },
+    }
+    match move reply {
+        WireReply { answers, model, usage } => Reply { answers, model, usage, request_id: request_id.clone() },
+    }
+}
+
+priv fn request(jev: Jev, body: str) -> http.ClientRequest fails { Error } {
+    if jev.key.expose().is_empty() { fail .Setup { why: "the API key is empty" } }
+    let timeout = http.ClientTimeout.default()
+    timeout.total_ms = jev.timeout_ms
+    let base = jev.base_url.strip_suffix("/") ?? jev.base_url
+    try {
+        http.ClientRequest.post("$base/v1/systemone")
+            .with_json_body(body)
+            .with_timeout(timeout)
+            .with_bearer(jev.key.expose())?
+            .with_header("Accept", "application/json")?
+            .with_header("User-Agent", "hlaut/0.1.0")?
+    } catch { _ => fail .Setup { why: "the API key has a character that isn't allowed" } }
+}
+
+priv fn network_error(kind: http.RequestError) -> Error {
+    match kind { .Timeout { .. } => .TimedOut, _ => .Network { why: "$kind" } }
+}
+
+/// How long the server asks us to wait: `retry-after-ms`, else `retry-after` in seconds.
+priv fn wait_hint(resp: http.ClientResponse) -> Option<u64> {
+    if resp.header("retry-after-ms") is .Some(ms) { return try { .Some(std.num.parse_u64(ms.trim())?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None } }
+    let .Some(seconds) = resp.header("retry-after") else { return .None }
+    // Capped at a day, so that the multiplication can't overflow.
+    try { .Some(std.num.min(std.num.parse_u64(seconds.trim())?, 86_400) * 1_000) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+}

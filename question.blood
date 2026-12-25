@@ -1,0 +1,74 @@
+/// The three kinds of question, and what an answer to each looks like.
+namespace hlaut
+
+/// A yes/no question. TypeSafe calls it `noul`.
+@derive(std.Json, Copy, Eq, Show)
+pub struct Yes {
+    /// How likely the answer is yes, from 0 to 1.
+    @std.Json(rename: "noul") pub probability: f64
+}
+
+pub fn Yes.is_yes(answer: Yes, threshold: f64) -> bool { answer.probability >= threshold }
+
+/// One of the variants of `E`.
+@derive(std.Json, Eq, Show)
+pub struct Choice<E> {
+    @std.Json(rename: "choice") pub value: E
+    pub confidence: f64
+    /// By option name, as it is sent.
+    pub probabilities: Map<str, f64>
+}
+
+/// A place on a scale. The variants of `L` are its levels, lowest first.
+@derive(std.Json, Eq, Show)
+pub struct Score<L> {
+    /// The average level, weighted by probability. The first level is 0, and it can fall between two.
+    @std.Json(rename: "score") pub value: f64
+    pub confidence: f64
+    /// By level number, as text: "0", "1" and so on.
+    pub probabilities: Map<str, f64>
+}
+
+/// An option of a `Choice` or a level of a `Score`. `about` is empty if it has no doc comment.
+@derive(Eq, Show)
+pub struct Described { pub name: str, pub about: str }
+
+/// What a field of a rubric can be.
+pub trait Question {
+    /// Appends the question as JSON. `ask` is the text of the question.
+    fn write_question(mut out: str, ask: str)
+}
+
+impl Question for Yes {
+    fn write_question(mut out: str, ask: str) {
+        out.push("{\"type\":\"noul\",\"instructions\":${std.json.encode(ask)}}")
+    }
+}
+
+impl<E: Options> Question for Choice<E> {
+    fn write_question(mut out: str, ask: str) {
+        out.push("{\"type\":\"choice\",\"instructions\":${std.json.encode(ask)},\"criteria\":{")
+        let first = true
+        for option in options_of<E>() {
+            if !first { out.push(",") }
+            first = false
+            // The API reads an option without a description by its name alone.
+            let about = if option.about.is_empty() { "null" } else { std.json.encode(option.about) }
+            out.push("${std.json.encode(option.name)}:$about")
+        }
+        out.push("}}")
+    }
+}
+
+impl<L: Options> Question for Score<L> {
+    fn write_question(mut out: str, ask: str) {
+        out.push("{\"type\":\"score\",\"instructions\":${std.json.encode(ask)},\"criteria\":[")
+        let first = true
+        for level in options_of<L>() {
+            if !first { out.push(",") }
+            first = false
+            out.push(std.json.encode(if level.about.is_empty() { level.name } else { level.about }))
+        }
+        out.push("]}")
+    }
+}
