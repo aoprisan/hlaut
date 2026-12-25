@@ -63,6 +63,6 @@ Package {
 
 ## Work on it
 
-`just ci` checks and tests. `just e2e` runs the example against a fake server on your machine. `just example "some text"` asks the real API and needs `TYPESAFE_API_KEY`. The plan is in [PLAN.md](PLAN.md).
+`just ci` checks and tests, also that bad rubrics are refused. `just e2e` runs the example against a fake server on your machine. `just example "some text"` asks the real API and needs `TYPESAFE_API_KEY`. The plan is in [PLAN.md](PLAN.md).
 
 *Hlaut* is Old Norse for the blood of a sacrifice, which was sprinkled with twigs and may have been read for omens.

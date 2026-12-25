@@ -24,6 +24,7 @@ A client for Jev, TypeSafe's System One model, in Blood. A struct is the set of 
 - `rubric.blood`: the derives `Rubric` and `Options`. They only write the questions; `std.Json` reads the answers.
 - `client.blood`: `Jev`, `ask`, and the only code that touches `http.Client`.
 - `error.blood`: `Error`, and the message in an error body.
+- `tools/refusals.sh`: rubrics that must not compile, and the message for each. A new refusal gets a case there.
 - `docs/wire.md`: the wire format, copied from zig-jev. It is the authority for shapes, limits and retries.
 
 ## Design rules
@@ -50,5 +51,7 @@ A client for Jev, TypeSafe's System One model, in Blood. A struct is the set of 
 - A text function that can find nothing fails instead of returning the input: `s.strip_suffix("/") ?? s`.
 - The last arm of a `catch` can print the error (`"$error"`) only if the arms before it leave exactly one error type.
 - A package fetched from Git has to be granted every capability in its `needs`, called or not. `from_env` needs `.Env`, and `blood check` in this workspace does not show it when that is missing.
+- A derive sees the type argument of a field: `std.meta.instance_item(s, f.ty, "hlaut.Choice")`, then `def_info` for its variants, also across packages (ADR 0002).
+- A struct with a type parameter can't derive `Rubric`: `Choice<T>` needs `T: Options`, and a derive has no place to say so ("no impl of the required trait for `T`").
 - `blood lint` without names also reports on the `http` package. `just lint` names our files.
 
