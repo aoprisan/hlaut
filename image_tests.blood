@@ -1,0 +1,64 @@
+namespace hlaut
+
+@derive(std.Json, Rubric, Copy, Eq, Show)
+priv struct Office {
+    /// office shows at least one person
+    people: Yes
+    /// the front door in office
+    door: Region
+}
+
+priv fn png(name: str) -> Image { Image.new(name, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]) ?? Image { name: "", format: "", base64: "" } }
+
+test "a PNG and a JPEG are known by their first bytes" {
+    assert png("a") == Image { name: "a", format: "png", base64: "iVBORw0KGgoA" }
+    assert Image.new("a", [0xff, 0xd8, 0xff])? == Image { name: "a", format: "jpeg", base64: "/9j/" }
+    for bytes in ["GIF89a", "", "\u{7f}"] {
+        let result = try Image.new("a", std.bytes.of_str(bytes))
+        assert result is .Err(.Setup { .. })
+    }
+    let unnamed = try Image.new("", [0xff, 0xd8, 0xff])
+    assert unnamed is .Err(.Setup { .. })
+}
+
+test "an image goes with the request, and the place comes back" {
+    provide { http.Client.Stub(.empty()), std.sys.Clock.Test, std.sys.Random.Fixed } {
+        http.ClientStubCtrl.on_post("/v1/systemone", 200, r#"{"model":"m","answers":{"people":{"type":"noul","noul":1},"door":{"type":"box","box":{"top":0.2,"bottom":0.66,"left":0.19,"right":0.68},"confidence":null}}}"#)
+        let state = State.Pictured { json: "\"office\"", images: [png("office")] }
+        let reply = Jev.new("k").ask<Office>(state)?
+        assert reply.answers.door == Region { place: Edges { top: 0.2, bottom: 0.66, left: 0.19, right: 0.68 } }
+        let form = Form.new()
+        form.region("door", "the front door in office")
+        let other = Jev.new("k").ask_form(form, state)?
+        assert other.answers.get("door")? == Answer.Region { answer: reply.answers.door }
+        let sent = http.ClientStubCtrl.requests()
+        assert sent[0].body == http.ClientBody.Json { data: r#"{"state":"office","model":"jev-latest","questions":{"people":{"type":"noul","instructions":"office shows at least one person"},"door":{"type":"box","instructions":"the front door in office"}},"assets":{"office":{"type":"image","data_base64":"iVBORw0KGgoA","format":"png"}}}"# }
+        for req in sent { assert req.headers.get("TypeSafe-Danger-Zone-Images") == .Some("true") }
+    }
+}
+
+test "only a request with an image or a region is marked as experimental" {
+    let text = State.Text { text: "x" }
+    assert needs_eyes(text, questions_of<Office>())
+    assert !needs_eyes(text, questions_of<Damage>())
+    // An option that only looks like it.
+    assert !needs_eyes(text, r#"{"a":{"type":"choice","criteria":{"type":"box"}}}"#)
+    assert needs_eyes(.Pictured { json: "1", images: [] }, questions_of<Damage>())
+}
+
+test "an image that nobody mentions is not sent, and the others are" {
+    let seen = State.Pictured { json: r#""look at a \"b\"""#, images: [png("a \"b\"")] }
+    assert message("m", seen, "{}")?.eyes
+    let escaped = State.Pictured { json: r#""\u0067arden""#, images: [png("garden")] }
+    assert message("m", escaped, "{}")?.eyes
+    let unseen = State.Pictured { json: "\"x\"", images: [png("garden")] }
+    let twice = State.Pictured { json: "\"office\"", images: [png("office"), png("office")] }
+    provide { http.Client.Stub(.empty()), std.sys.Clock.Test, std.sys.Random.Fixed } {
+        http.ClientStubCtrl.on_post("/v1/systemone", 200, YES)
+        let all = Jev.new("k").ask_all<Damage>([unseen, .Text { text: "x" }, twice], 2)
+        assert all[0] is .Err(.Setup { why }) && why.contains("garden")
+        assert all[1].is_ok()
+        assert all[2] is .Err(.Setup { why }) && why.contains("two images")
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}

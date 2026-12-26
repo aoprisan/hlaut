@@ -1,0 +1,154 @@
+/// Questions that are known only at run time, such as from a file. If you can write them as a struct, do:
+/// then the compiler checks them (see `Rubric`).
+namespace hlaut
+
+/// Questions under names of your choice, in the order they were added.
+@derive(Eq, Show)
+pub struct Form { priv questions: Vec<(str, str)> = [] }
+
+/// An answer to a question of a `Form`. As in a rubric, `value` of a `Score` starts at 0.
+@derive(Eq, Show)
+pub enum Answer {
+    Yes { answer: Yes }
+    Choice { answer: Choice<str> }
+    Score { answer: Score<str> }
+    /// Where something is in an image. Experimental.
+    Region { answer: Region }
+    /// To a kind of question that is newer than this package, as JSON.
+    Other { json: str }
+}
+
+pub fn Form.new() -> Form { Form {} }
+
+/// Reads the `questions` object of a request:
+///
+///     {"spam": {"type": "noul", "instructions": "Is this message spam?"}}
+///
+/// Texts can be structured JSON, and go to the model as they are.
+pub fn Form.from_json(json: str) -> Form fails { Error } {
+    let form = Form {}
+    try {
+        let all = std.json.Cursor.new(std.bytes.of_str(json))
+        if all.raw()?.len != json.trim().len() { fail Error.Setup { why: "there is something after the questions" } }
+        while all.next_field()? is .Some(field) { form.questions.push((std.json.decode<str>("\"${std.text.from_utf8_lossy(field.key_raw)}\"")?, raw_text(field.value)?)) }
+    } catch {
+        std.json.Bad { .. } => fail .Setup { why: "the questions are not a JSON object" },
+        _ => ?,
+    }
+    form.check()?
+    form
+}
+
+pub fn Form.yes(mut form: Form, name: str, ask: str) { form.add<Yes>(name, ask) }
+
+/// `about` of an option can be empty: then the model goes by its name.
+pub fn Form.choice(mut form: Form, name: str, ask: str, options: Vec<Described>) {
+    form.questions.push((name.clone(), choice_json(ask, options)))
+}
+
+/// `levels` from low to high.
+pub fn Form.score(mut form: Form, name: str, ask: str, levels: Vec<str>) {
+    form.questions.push((name.clone(), score_json(ask, levels)))
+}
+
+/// Experimental, see `Region`.
+pub fn Form.region(mut form: Form, name: str, ask: str) { form.add<Region>(name, ask) }
+
+/// Any other question, as JSON.
+pub fn Form.raw(mut form: Form, name: str, json: str) { form.questions.push((name.clone(), json.clone())) }
+
+priv fn Form.add<Q: Question>(mut form: Form, name: str, ask: str) {
+    let json = ""
+    Question.write_question<Q>(mut json, ask)
+    form.questions.push((name.clone(), json))
+}
+
+/// The `questions` object, as JSON text.
+pub fn Form.to_json(form: Form) -> str {
+    let all: Vec<str> = []
+    for (name, json) in form.questions { all.push("${std.json.encode(name)}:$json") }
+    "{${std.text.join(all, ",")}}"
+}
+
+/// `ask` with a form. The answers have the names of the questions. An answer that is missing, of another
+/// kind, or an option that wasn't there is `Unexpected`, as it is for a rubric.
+pub fn Jev.ask_form(jev: Jev, form: Form, state: State) -> Reply<Map<str, Answer>> needs { http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
+    form.check()?
+    let sent = send(jev, message(jev.model, state, form.to_json())?)?
+    form.read(sent.body, sent.request_id)?
+}
+
+/// Reads the body of a successful response.
+pub fn Form.read(form: Form, body: str, request_id: Option<str>) -> Reply<Map<str, Answer>> fails { Error } {
+    try {
+        let whole = std.json.Cursor.new(std.bytes.of_str(body))
+        let from = whole.field("answers")?
+        let answers: Map<str, Answer> = Map.new()
+        for (name, question) in form.questions {
+            let .Some(answer) = from.opt_field(name)? else { fail .Unexpected { why: "there is no answer to `$name`" } }
+            answers.insert(name.clone(), answer_at(name, std.json.Cursor.new(std.bytes.of_str(question)), answer)?)
+        }
+        Reply { answers, model: whole.field("model")?.as_str()?, usage: match whole.opt_field("usage")? { .Some(usage) => usage.decode<Usage>()?, .None => Usage {} }, request_id: request_id.clone() }
+    } catch {
+        std.json.Bad { .. } => fail .Unexpected { why: "the answer doesn't have the shape it should" },
+        _ => ?,
+    }
+}
+
+priv fn answer_at(name: str, question: std.json.Cursor, answer: std.json.Cursor) -> Answer fails { Error, std.json.Bad } {
+    let kind = question.field("type")?.as_str()?
+    if answer.str_or("type", "")? != kind { fail .Unexpected { why: "the answer to `$name` is not a `$kind`" } }
+    match kind {
+        "noul" => .Yes { answer: answer.decode<Yes>()? },
+        "choice" => {
+            let chosen = answer.decode<Choice<str>>()?
+            if question.field("criteria")?.get_field(chosen.value)? is .None {
+                fail .Unexpected { why: "the answer to `$name` is not one of its options" }
+            }
+            .Choice { answer: chosen }
+        },
+        "score" => .Score { answer: answer.decode<Score<str>>()? },
+        "box" => .Region { answer: answer.decode<Region>()? },
+        _ => .Other { json: raw_text(answer)? },
+    }
+}
+
+/// Finds what the API would refuse. The messages have the names of questions, but none of their texts.
+priv fn Form.check(form: Form) fails { Error } {
+    if form.questions.is_empty() { fail .Setup { why: "there must be at least one question" } }
+    let names: Set<str> = Set.new()
+    for (name, json) in form.questions {
+        if !names.insert(name.clone()) { fail .Setup { why: "there are two questions `$name`" } }
+        let problem = try { problem_of(json)? } catch {
+            std.json.Bad { .. } => "it isn't an object with a `type`",
+        }
+        if !problem.is_empty() { fail .Setup { why: "question `$name`: $problem" } }
+    }
+}
+
+/// Empty if there is none. A kind we don't know is left to the API.
+priv fn problem_of(json: str) -> str fails { std.json.Bad } {
+    let question = std.json.Cursor.new(std.bytes.of_str(json))
+    if question.raw()?.len != json.trim().len() { return "there is something after its JSON" }
+    match question.field("type")?.as_str()? {
+        "noul" => if question.opt_field("instructions")? is .None && question.opt_field("criteria")? is .None { return "it has no text" },
+        "choice" => {
+            let .Some(options) = question.opt_field("criteria")? else { return "it has no `criteria`" }
+            if options.kind()? != .Object { return "its `criteria` are not an object" }
+            let count: u64 = 0
+            while options.next_field()? is .Some(_) { count += 1 }
+            if count == 0 || count > MOST_OPTIONS { return "it has $count options, but the API takes 1 to $MOST_OPTIONS" }
+        },
+        "score" => {
+            let .Some(levels) = question.opt_field("criteria")? else { return "it has no `criteria`" }
+            if levels.kind()? != .Array { return "its `criteria` are not a list" }
+            let count: u64 = 0
+            while levels.next_elem()? is .Some(_) { count += 1 }
+            if count == 0 || count > MOST_LEVELS { return "it has $count levels, but the API takes 1 to $MOST_LEVELS" }
+        },
+        _ => (),
+    }
+    ""
+}
+
+priv fn raw_text(value: std.json.Cursor) -> str fails { std.json.Bad } { std.text.from_utf8_lossy(value.raw()?) }

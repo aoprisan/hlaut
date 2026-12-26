@@ -1,0 +1,62 @@
+namespace hlaut
+
+@derive(std.Json, Rubric, Copy, Eq, Show)
+priv struct Damage {
+    /// Does the message report a damaged item?
+    damaged: Yes
+}
+
+priv fn asked(status: u16, body: str) -> Result<Reply<Damage>, Error> needs { http.Client, http.ClientStubCtrl, std.sys.Clock, std.sys.Random } {
+    http.ClientStubCtrl.on_post("/v1/systemone", status, body)
+    try Jev.new("test-key").ask<Damage>(.Text { text: "It arrived \"cracked\"." })
+}
+
+test "the request body has the model, the state and the questions" {
+    assert request_body<Damage>("jev-latest", .Text { text: "It arrived \"cracked\"." }) ==
+        r#"{"state":"It arrived \"cracked\".","model":"jev-latest","questions":{"damaged":{"type":"noul","instructions":"Does the message report a damaged item?"}}}"#
+    assert request_body<Damage>("m", .Json { json: r#"{"a":[1]}"# }).contains(r#""state":{"a":[1]},"#)
+}
+
+test "an answer comes back typed" {
+    provide { http.Client.Stub(.empty()), std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let reply = asked(200, r#"{"model":"jev-1.14.0","answers":{"damaged":{"type":"noul","noul":0.95}},"usage":{"input_tokens":9,"output_tokens":2}}"#)?
+        assert reply.answers.damaged.probability == 0.95
+    }
+}
+
+test "an error status keeps the server's message" {
+    provide { http.Client.Stub(.empty()), std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let result = asked(422, r#"{"detail":[{"loc":["body","questions","damaged",0],"msg":"Field required","type":"missing"}]}"#)
+        assert result == .Err(.Api { status: 422, message: "questions.damaged.0: Field required", request_id: .None, wait_ms: .None })
+    }
+}
+
+test "only errors that can pass are temporary" {
+    let cases: Vec<(u16, bool)> = [(400, false), (401, false), (408, true), (413, false), (422, false), (429, true), (500, true), (529, true)]
+    for (status, yes) in cases {
+        assert Error.Api { status, message: "", request_id: .None, wait_ms: .None }.is_temporary() == yes
+    }
+}
+
+test "the message of an error body" {
+    for (body, message) in [
+        (r#"{"error":"a"}"#, "a"),
+        (r#"{"error":{"message":"b"}}"#, "b"),
+        (r#"{"message":"c"}"#, "c"),
+        (r#"{"detail":"d"}"#, "d"),
+        (r#"{"detail":{"message":"e"}}"#, "e"),
+        ("Overloaded", "Overloaded"),
+        ("", "529 (no body)"),
+    ] { assert error_message(529, body) == message }
+}
+
+test "without a key nothing is sent" {
+    provide { http.Client.Stub(.empty()), std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let result = try Jev.new(" ").ask<Damage>(.Text { text: "" })
+        assert result == .Err(.Setup { why: "the API key is empty" })
+    }
+}
+
+test "the key is not shown" {
+    assert !"${Jev.new("sk-secret").key}".contains("secret")
+}

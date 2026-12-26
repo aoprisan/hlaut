@@ -1,0 +1,281 @@
+/// Requests and their answers. The only file that touches the network, and only through `http.Client`.
+namespace hlaut
+
+pub const BASE_URL: str = "https://api.typesafe.ai"
+pub const MODEL: str = "jev-latest"
+
+/// Where to ask, and as whom.
+pub struct Jev {
+    pub key: std.Redacted<str>
+    /// A gateway works too, see docs/wire.md section 9.
+    pub base_url: str = BASE_URL
+    pub model: str = MODEL
+    /// For one try.
+    pub timeout_ms: u64 = 10_000
+    pub retry: Retry = Retry {}
+}
+
+pub fn Jev.new(key: str) -> Jev { Jev { key: std.Redacted.new(key.trim().clone()) } }
+
+/// Reads `TYPESAFE_API_KEY`, and `TYPESAFE_BASE_URL` and `TYPESAFE_DEFAULT_MODEL` if they are set.
+pub fn Jev.from_env() -> Jev needs { std.sys.Env } fails { Error } {
+    let .Some(key) = setting("TYPESAFE_API_KEY") else { fail .Setup { why: "TYPESAFE_API_KEY is not set" } }
+    let jev = Jev.new(key)
+    if setting("TYPESAFE_BASE_URL") is .Some(url) { jev.base_url = url.clone() }
+    if setting("TYPESAFE_DEFAULT_MODEL") is .Some(model) { jev.model = model.clone() }
+    jev
+}
+
+/// A blank variable counts as unset.
+priv fn setting(name: str) -> Option<str> needs { std.sys.Env } {
+    let .Some(value) = std.sys.Env.var(name) else { return .None }
+    if value.trim().is_empty() { .None } else { .Some(value.trim().clone()) }
+}
+
+/// What the questions are about.
+@derive(Eq, Show)
+pub enum State {
+    Text { text: str }
+    /// An object or array, already encoded: `.Json { json: std.json.encode(order) }`.
+    Json { json: str }
+    /// The same with images: `.Pictured { json: r#"{"photo":"office"}"#, images: [image] }`. Experimental.
+    Pictured { json: str, images: Vec<Image> }
+}
+
+@derive(std.Json, Copy, Eq, Show, std.Default)
+pub struct Usage { pub input_tokens: u64 = 0, pub output_tokens: u64 = 0 }
+
+@derive(Eq, Show)
+pub struct Reply<T> {
+    pub answers: T
+    /// The exact version that answered, such as "jev-1.14.0".
+    pub model: str
+    pub usage: Usage
+    /// Quote it when you report a problem to TypeSafe.
+    pub request_id: Option<str>
+}
+
+/// Asks every question of `T` about `state`. Tries again after an error that can pass, as `jev.retry` says.
+pub fn Jev.ask<T: Rubric + std.Json>(jev: Jev, state: State) -> Reply<T> needs { http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
+    let sent = send(jev, message(jev.model, state, questions_of<T>())?)?
+    read_reply<T>(sent.body, sent.request_id)?
+}
+
+/// `ask` for many states, with up to `at_once` requests at the same time (at most 64). The results are in
+/// the order of `states`, and one that failed doesn't stop the others.
+///
+/// What can pass is tried again in rounds: first every state once, then those that failed, after one wait
+/// for all. `retry.budget_ms` limits that wait and not the whole, which takes as long as there are states.
+/// Everything is in memory until the end, so hand in millions of states in parts.
+///
+/// The program has to provide `http.Client.Live` or `http.Client.Reactor`. With `http.ClientFetch` it works
+/// too, but one after the other.
+pub fn Jev.ask_all<T: Rubric + std.Json>(jev: Jev, states: Vec<State>, at_once: u64) -> Vec<Result<Reply<T>, Error>> needs { http.Client, std.sys.Clock, std.sys.Random } {
+    let questions = questions_of<T>()
+    let messages: Vec<Result<Message, Error>> = []
+    for state in states { messages.push(try message(jev.model, state, questions)) }
+    let replies: Vec<Result<Reply<T>, Error>> = []
+    for sent in send_all(jev, messages, at_once) {
+        replies.push(match sent {
+            .Ok(got) => try read_reply<T>(got.body, got.request_id),
+            .Err(error) => .Err(error.clone()),
+        })
+    }
+    replies
+}
+
+/// What came back with a status that means success.
+priv struct Received { body: str, request_id: Option<str> }
+
+/// Sends it, and again after an error that can pass.
+priv fn send(jev: Jev, message: Message) -> Received needs { http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
+    let start = std.sys.Clock.now()
+    let retries: u32 = 0
+    loop {
+        // Rounded down, so that the time left is never 0 for a try that `wait_ms` allowed.
+        let spent = (std.sys.Clock.now() - start) / 1_000_000
+        let left = std.u64.saturating_sub(jev.retry.budget_ms, spent)
+        let req = request(jev, message, std.num.min(jev.timeout_ms, left), retries)?
+        match try { received(try http.Client.execute(req))? } {
+            .Ok(done) => return done,
+            .Err(error) => {
+                let now = (std.sys.Clock.now() - start) / 1_000_000
+                let .Some(wait) = jev.retry.wait_ms(error, retries, now, dice()) else { fail error }
+                pause(wait)
+            },
+        }
+        retries += 1
+    }
+}
+
+priv fn send_all(jev: Jev, messages: Vec<Result<Message, Error>>, at_once: u64) -> Vec<Result<Received, Error>> needs { http.Client, std.sys.Clock, std.sys.Random } {
+    let most = std.num.clamp(at_once, 1, http.CLIENT_DEFAULT_BATCH_CONNS_PER_HOST)
+    let results: Vec<Result<Received, Error>> = []
+    let open: Vec<u64> = []
+    for i in 0..messages.len() {
+        match messages[i] {
+            .Ok(_) => {
+                results.push(.Err(.Cancelled))
+                open.push(i)
+            },
+            .Err(error) => results.push(.Err(error.clone())),
+        }
+    }
+    let retries: u32 = 0
+    while !open.is_empty() {
+        let reqs: Vec<http.ClientRequest> = []
+        for i in open {
+            let .Ok(message) = messages[i] else { continue }
+            // `http` counts the whole time from the start of the round, also while a request waits for its turn.
+            let turns = (open.len() - 1) / most + 1
+            match try request(jev, message, std.u64.saturating_mul(jev.timeout_ms, turns), retries) {
+                .Ok(req) => {
+                    let timeout = req.timeout
+                    timeout.connect_ms = timeout.total_ms
+                    timeout.headers_ms = std.num.max(jev.timeout_ms, 1)
+                    timeout.idle_ms = timeout.headers_ms
+                    reqs.push(req.with_timeout(timeout))
+                },
+                // It is about the key or the address, so it is the same for all of them.
+                .Err(error) => {
+                    for j in open { results[j] = .Err(error.clone()) }
+                    return results
+                },
+            }
+        }
+        let roll = dice()
+        let longest: u64 = 0
+        let again: Vec<u64> = []
+        let answers = http.Client.execute_all(reqs, most)
+        for k in 0..open.len() {
+            let result = try received(answers[k].clone())
+            if result is .Err(error) && jev.retry.wait_ms(error, retries, 0, roll) is .Some(wait) {
+                longest = std.num.max(longest, wait)
+                again.push(open[k])
+            }
+            results[open[k]] = result
+        }
+        open = again
+        if !open.is_empty() { pause(longest) }
+        retries += 1
+    }
+    results
+}
+
+priv fn received(result: Result<http.ClientResponse, http.ClientError>) -> Received fails { Error } {
+    match result {
+        .Err(error) => fail http_error(error),
+        .Ok(resp) => {
+            let request_id = header(resp, "x-typesafe-request-id")
+            let body = std.text.from_utf8_lossy(resp.bytes())
+            if !resp.is_ok() {
+                fail .Api { status: resp.status, message: error_message(resp.status, body), request_id, wait_ms: wait_hint(resp) }
+            }
+            Received { body, request_id }
+        },
+    }
+}
+
+priv fn pause(ms: u64) needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.nanos(std.u64.saturating_mul(ms, 1_000_000)))
+}
+
+/// From 0 to 255. Without random numbers the waits are only less spread out.
+priv fn dice() -> u8 needs { std.sys.Random } {
+    let .Ok(bytes) = try std.sys.Random.bytes(1) else { return 0 }
+    bytes[0]
+}
+
+/// The body of a request, as JSON text.
+pub fn request_body<T: Rubric>(model: str, state: State) -> str { body_of(model, state, questions_of<T>()) }
+
+priv fn body_of(model: str, state: State, questions: str) -> str {
+    let (about, assets) = match state {
+        .Text { text } => (std.json.encode(text), ""),
+        .Json { json } => (json.clone(), ""),
+        .Pictured { json, images } => (json.clone(), assets_json(images)),
+    }
+    // In this order, a recording has the same name as in the Rust client.
+    let rest = if assets.is_empty() { "" } else { ",\"assets\":$assets" }
+    "{\"state\":$about,\"model\":${std.json.encode(model)},\"questions\":$questions$rest}"
+}
+
+/// A body that is fit to be sent. With `eyes` it has to do with images, and the API wants a header for that.
+priv struct Message { body: str, eyes: bool }
+
+priv fn message(model: str, state: State, questions: str) -> Message fails { Error } {
+    check_images(state, questions)?
+    Message { body: body_of(model, state, questions), eyes: needs_eyes(state, questions) }
+}
+
+@derive(std.Json)
+priv struct WireReply<T> { answers: T, model: str, usage: Usage = Usage {} }
+
+/// Reads the body of a successful response.
+pub fn read_reply<T: std.Json>(body: str, request_id: Option<str>) -> Reply<T> fails { Error } {
+    let reply = try { std.json.decode<WireReply<T>>(body)? } catch {
+        bad => fail .Unexpected { why: "the answer doesn't fit the rubric: $bad" },
+    }
+    match move reply {
+        WireReply { answers, model, usage } => Reply { answers, model, usage, request_id: request_id.clone() },
+    }
+}
+
+/// `retries` counts the tries before this one.
+priv fn request(jev: Jev, message: Message, total_ms: u64, retries: u32) -> http.ClientRequest fails { Error } {
+    if jev.key.expose().is_empty() { fail .Setup { why: "the API key is empty" } }
+    let timeout = http.ClientTimeout.default()
+    // To `http` a 0 means "no limit".
+    timeout.total_ms = std.num.max(total_ms, 1)
+    let base = jev.base_url.strip_suffix("/") ?? jev.base_url
+    try {
+        let req = http.ClientRequest.post("$base/v1/systemone")
+            .with_json_body(message.body)
+            .with_timeout(timeout)
+            .with_bearer(jev.key.expose())?
+            .with_header("Accept", "application/json")?
+            .with_header("User-Agent", "hlaut/0.1.0")?
+        if message.eyes { req = req.with_header("TypeSafe-Danger-Zone-Images", "true")? }
+        if retries == 0 { req } else { req.with_header("X-TypeSafe-Retry-Count", "$retries")? }
+    } catch { _ => fail .Setup { why: "the API key has a character that isn't allowed" } }
+}
+
+priv fn http_error(error: http.ClientError) -> Error {
+    match error {
+        .Request { kind, .. } => match kind {
+            .Timeout { .. } => .TimedOut,
+            .Cancelled => .Cancelled,
+            // These come out the same every time, so they must not look like a lost connection.
+            .InvalidUrl { detail } => .Setup { why: detail.clone() },
+            .InvalidHeader { .. } | .Insecure => .Setup { why: "$kind" },
+            _ => .Network { why: "$kind" },
+        },
+        // An answer arrived, but not one we can read: too large, or badly encoded.
+        .Response { kind, .. } => .Unexpected { why: "$kind" },
+    }
+}
+
+priv fn header(resp: http.ClientResponse, name: str) -> Option<str> {
+    match resp.header(name) { .Some(value) => .Some(value.clone()), .None => .None }
+}
+
+/// How long the server asks us to wait: `retry-after-ms`, else `retry-after`, in seconds or as a date.
+/// More than a day counts as a day.
+priv fn wait_hint(resp: http.ClientResponse) -> Option<u64> {
+    if number(header(resp, "retry-after-ms")) is .Some(ms) { return .Some(ms.min(DAY_MS).to_u64()) }
+    let text = header(resp, "retry-after")
+    if number(text) is .Some(seconds) { return .Some((seconds * 1_000.0).min(DAY_MS).to_u64()) }
+    // Both dates are the server's, so it doesn't matter if our clock is wrong.
+    let .Some(until) = http.parse_date(text ?? "") else { return .None }
+    let .Some(now) = http.parse_date(header(resp, "date") ?? "") else { return .None }
+    let ms = until.ns / 1_000_000 - now.ns / 1_000_000
+    if ms < 0 { .Some(0) } else { .Some(std.num.min(ms.to_u64(), 86_400_000)) }
+}
+
+priv const DAY_MS: f64 = 86_400_000.0
+
+priv fn number(value: Option<str>) -> Option<f64> {
+    let .Some(text) = value else { return .None }
+    let n = try { std.num.parse_f64(text.trim())? } catch { std.Malformed { .. } => return .None }
+    if n >= 0.0 { .Some(n) } else { .None }
+}

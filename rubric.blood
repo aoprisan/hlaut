@@ -1,0 +1,123 @@
+/// Turns your own types into questions. Doc comments are the text the model reads.
+namespace hlaut
+
+/// A struct whose fields are the questions: each one a `Yes`, a `Choice`, a `Score` or a `Region`.
+/// The doc comment of a field is the question, so a field without one is refused.
+@deriver(derive_rubric, attr_owner: std.Json, uses: [Question, push_text])
+pub trait Rubric {
+    /// Appends the `questions` object of a request.
+    fn write_questions(mut out: str)
+}
+
+/// An enum without fields: the options of a `Choice`, or the levels of a `Score` from low to high.
+@deriver(derive_options, attr_owner: std.Json, uses: [add_option])
+pub trait Options {
+    fn add_options(mut list: Vec<Described>)
+}
+
+pub fn options_of<E: Options>() -> Vec<Described> {
+    let list: Vec<Described> = []
+    Options.add_options<E>(mut list)
+    list
+}
+
+/// The `questions` object for `T`, as JSON text.
+pub fn questions_of<T: Rubric>() -> str {
+    let out = ""
+    Rubric.write_questions<T>(mut out)
+    out
+}
+
+/// For the derives.
+pub fn push_text(mut out: str, text: str) { out.push(text) }
+
+/// For the derives.
+pub fn add_option(mut list: Vec<Described>, name: str, about: str) {
+    list.push(Described { name: name.clone(), about: about.clone() })
+}
+
+@budget(max_steps: 4000000)
+pub fn derive_rubric(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        let info = std.meta.def_info(s, s.target)
+        check_attrs(std.meta.def_attrs(s, s.target), "")?
+        let .Struct { fields, .. } = info.shape else { fail refuse("", "a rubric is a struct with one question per field") }
+        if fields.is_empty() { fail refuse("", "a rubric needs at least one question") }
+        let question = std.meta.declared_use(s, "hlaut.Question")?
+        let push = std.meta.declared_use(s, "hlaut.push_text")?
+        let b = std.meta.builder(s)
+        let out = std.meta.param(mut b, 0)
+        let steps: Vec<std.meta.Expr> = []
+        let before = "{"
+        for f in fields {
+            check_attrs(f.attrs, f.name)?
+            check_count(s, f)?
+            let ask = f.doc.trim()
+            if ask.is_empty() { fail refuse(f.name, "write the question as a doc comment above the field") }
+            let name = std.json.encode(std.meta.attr_str(f.attrs, "rename", f.name)?)
+            let lead = std.meta.str_lit(mut b, "$before$name:")
+            steps.push(std.meta.fn_call(mut b, push, [std.meta.inout_arg(out), std.meta.read_arg(lead)]))
+            let text = std.meta.str_lit(mut b, ask)
+            steps.push(std.meta.trait_call_typed(mut b, question, "write_question", [f.ty], [
+                std.meta.inout_arg(out), std.meta.read_arg(text),
+            ]))
+            before = ","
+        }
+        let close = std.meta.str_lit(mut b, "}")
+        steps.push(std.meta.fn_call(mut b, push, [std.meta.inout_arg(out), std.meta.read_arg(close)]))
+        let body = std.meta.block_stmts(mut b, steps)
+        std.meta.emit_one(b, "write_questions", .Default, body)
+    } catch {
+        std.meta.Refused { field, reason } => .Refuse { field, reason },
+    }
+}
+
+@budget(max_steps: 4000000)
+pub fn derive_options(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        let info = std.meta.def_info(s, s.target)
+        check_attrs(std.meta.def_attrs(s, s.target), "")?
+        let .Enum { variants, .. } = info.shape else { fail refuse("", "options are an enum with one variant per option") }
+        if variants.is_empty() { fail refuse("", "there must be at least one option") }
+        let add = std.meta.declared_use(s, "hlaut.add_option")?
+        let b = std.meta.builder(s)
+        let list = std.meta.param(mut b, 0)
+        let steps: Vec<std.meta.Expr> = []
+        for v in variants {
+            if !v.fields.is_empty() { fail refuse(v.name, "an option can't have fields") }
+            check_attrs(v.attrs, v.name)?
+            let name = std.meta.str_lit(mut b, std.meta.attr_str(v.attrs, "rename", v.name)?)
+            let about = std.meta.str_lit(mut b, v.doc.trim())
+            steps.push(std.meta.fn_call(mut b, add, [
+                std.meta.inout_arg(list), std.meta.read_arg(name), std.meta.read_arg(about),
+            ]))
+        }
+        let body = std.meta.block_stmts(mut b, steps)
+        std.meta.emit_one(b, "add_options", .Default, body)
+    } catch {
+        std.meta.Refused { field, reason } => .Refuse { field, reason },
+    }
+}
+
+/// Refuses an enum with more variants than the API takes.
+priv fn check_count(s: std.meta.Schema, f: std.meta.Field) fails { std.meta.Refused } {
+    for (kind, most, what) in [("hlaut.Choice", MOST_OPTIONS, "options"), ("hlaut.Score", MOST_LEVELS, "levels")] {
+        if std.meta.instance_item(s, f.ty, kind) is .Some(ty) && std.meta.ty_node(s, ty) is .Named { def, .. } {
+            let info = std.meta.def_info(s, def)
+            if info.shape is .Enum { variants, .. } && variants.len() > most {
+                fail refuse(f.name, "`${info.name}` has ${variants.len()} variants, but the API takes at most $most $what")
+            }
+        }
+    }
+}
+
+/// Refuses the `@std.Json` settings that would make the answer's names differ from the question's.
+priv fn check_attrs(attrs: Vec<std.meta.AttrArg>, field: str) fails { std.meta.Refused } {
+    for key in ["rename_all", "rename_all_fields", "flatten", "raw", "transparent", "tag"] {
+        if std.meta.has_attr(attrs, key)? { fail refuse(field, "`@std.Json($key: ..)` isn't supported in a rubric") }
+    }
+}
+
+priv fn refuse(field: str, reason: str) -> std.meta.Refused {
+    std.meta.Refused { field: field.clone(), reason: reason.clone() }
+}

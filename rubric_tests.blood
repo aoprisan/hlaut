@@ -1,0 +1,82 @@
+namespace hlaut
+
+@derive(std.Json, Options, Copy, Eq, Show)
+priv enum Team {
+    /// Payment or subscription issues
+    @std.Json(rename: "billing") Billing,
+    /// Bugs or integration problems
+    @std.Json(rename: "technical") Technical,
+    @std.Json(rename: "sales") Sales,
+}
+
+@derive(std.Json, Options, Copy, Eq, Show)
+priv enum Mood {
+    Calm,
+    Frustrated,
+    /// Very angry
+    Furious,
+}
+
+@derive(std.Json, Rubric, Eq, Show)
+priv struct Triage {
+    /// Which team should handle "this"
+    department: Choice<Team>
+    /// How frustrated
+    frustration: Score<Mood>
+    /// The message conveys urgency
+    @std.Json(rename: "is_urgent") urgent: Yes
+}
+
+test "a rubric becomes the questions of a request" {
+    assert questions_of<Triage>() == r#"{"department":{"type":"choice","instructions":"Which team should handle \"this\"","criteria":{"billing":"Payment or subscription issues","technical":"Bugs or integration problems","sales":null}},"frustration":{"type":"score","instructions":"How frustrated","criteria":["Calm","Frustrated","Very angry"]},"is_urgent":{"type":"noul","instructions":"The message conveys urgency"}}"#
+}
+
+test "answers become a value of the rubric" {
+    let reply = read_reply<Triage>(REPLY, .Some("req_1"))?
+    assert reply.answers.department.value == Team.Technical
+    assert reply.answers.department.probabilities.get("sales")? == 0.001
+    assert reply.answers.frustration.value == 1.035
+    assert reply.answers.urgent.is_yes(0.8)
+    assert reply.model == "jev-1.14.0"
+    assert reply.usage.input_tokens == 312
+    assert reply.request_id == .Some("req_1")
+}
+
+test "an answer that doesn't fit the rubric is refused" {
+    for (from, to) in [
+        ("\"choice\": \"technical\"", "\"choice\": \"legal\""),
+        ("\"is_urgent\"", "\"other\""),
+        ("\"noul\": 0.999", "\"score\": 1"),
+        ("\"noul\": 0.999", "\"noul\": \"yes\""),
+    ] {
+        let text = REPLY.replace(from, to)
+        assert text != REPLY
+        let refused = try { let _ = read_reply<Triage>(text, .None)?
+            false } catch { Error.Unexpected { .. } => true, _ => ? }
+        assert refused
+    }
+}
+
+// From the fixtures of zig-jev. It has a field and an answer nobody asked for, which must be ignored.
+priv const REPLY: str = r#"{
+  "model": "jev-1.14.0",
+  "answers": {
+    "department": {
+      "type": "choice",
+      "choice": "technical",
+      "probabilities": { "billing": 0.159, "technical": 0.84, "sales": 0.001 },
+      "confidence": 0.596,
+      "future_field": true
+    },
+    "frustration": {
+      "type": "score",
+      "score": 1.035,
+      "legend": { "0": "Calm", "1": "Frustrated", "2": "Very angry" },
+      "probabilities": { "0": 0.1, "1": 0.76, "2": 0.14 },
+      "confidence": 0.842
+    },
+    "is_urgent": { "type": "noul", "noul": 0.999 },
+    "future": { "type": "span", "start": 3 }
+  },
+  "usage": { "input_tokens": 312, "output_tokens": 48, "extra": true }
+}"#

@@ -1,0 +1,77 @@
+/// Images, and where something is in them. **Experimental:** TypeSafe calls this a danger-zone feature, not
+/// for production. It has never been tried with the real API from here.
+namespace hlaut
+
+/// Goes in a `State.Pictured`. The model sees it wherever its name stands, in the state or in a question, so
+/// the name has to stand somewhere.
+@derive(Eq, Show)
+pub struct Image { priv name: str, priv format: str, priv base64: str }
+
+/// A PNG or a JPEG. The API wants sides of 280 to 1568 pixels and at most 16 MiB.
+pub fn Image.new(name: str, bytes: [u8]) -> Image fails { Error } {
+    if name.is_empty() { fail .Setup { why: "an image needs a name" } }
+    let format = if starts(bytes, PNG) { "png" } else if starts(bytes, JPEG) { "jpeg" } else {
+        fail .Setup { why: "the image `$name` is not a PNG or a JPEG" }
+    }
+    Image { name: name.clone(), format, base64: std.enc.base64_str(bytes, .Standard) }
+}
+
+priv const PNG: [u8; 8] = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+priv const JPEG: [u8; 3] = [0xff, 0xd8, 0xff]
+
+priv fn starts(bytes: [u8], with: [u8]) -> bool { bytes.len >= with.len && bytes[0..with.len] == with }
+
+/// A question: where in an image is what the doc comment describes? The comment names the image. Only for
+/// `jev-1.14.0` and newer.
+@derive(std.Json, Copy, Eq, Show)
+pub struct Region {
+    @std.Json(rename: "box") pub place: Edges
+    /// The API can leave it open.
+    pub confidence: Option<f64> = .None
+}
+
+/// Each from 0 to 1, from the top left corner of the image.
+@derive(std.Json, Copy, Eq, Show)
+pub struct Edges { pub top: f64, pub bottom: f64, pub left: f64, pub right: f64 }
+
+impl Question for Region {
+    fn write_question(mut out: str, ask: str) {
+        out.push("{\"type\":\"box\",\"instructions\":${std.json.encode(ask)}}")
+    }
+}
+
+/// The `assets` object, or empty without images.
+priv fn assets_json(images: Vec<Image>) -> str {
+    if images.is_empty() { return "" }
+    let all: Vec<str> = []
+    for image in images {
+        all.push("${std.json.encode(image.name)}:{\"type\":\"image\",\"data_base64\":\"${image.base64}\",\"format\":\"${image.format}\"}")
+    }
+    "{${std.text.join(all, ",")}}"
+}
+
+/// Refuses two images of one name, and one that the model would never see.
+priv fn check_images(state: State, questions: str) fails { Error } {
+    let .Pictured { json, images } = state else { return }
+    let names: Set<str> = Set.new()
+    for image in images {
+        if !names.insert(image.name.clone()) { fail .Setup { why: "there are two images `${image.name}`" } }
+        let quoted = std.json.encode(image.name)
+        let name = quoted[1..quoted.len() - 1]
+        // An escaped mention can't be found this way, so it is left to the API.
+        if !json.contains("\\u") && !json.contains(name) && !questions.contains(name) {
+            fail .Setup { why: "no question and no text mentions the image `${image.name}`" }
+        }
+    }
+}
+
+/// Whether the API wants to be told that the request is experimental.
+priv fn needs_eyes(state: State, questions: str) -> bool {
+    state is .Pictured { .. } || (try { asks_region(questions)? } catch { std.json.Bad { .. } => false })
+}
+
+priv fn asks_region(questions: str) -> bool fails { std.json.Bad } {
+    let all = std.json.Cursor.new(std.bytes.of_str(questions))
+    while all.next_field()? is .Some(field) { if field.value.str_or("type", "")? == "box" { return true } }
+    false
+}

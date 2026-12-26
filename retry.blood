@@ -1,0 +1,40 @@
+/// When to try again, and when to stop. `Retry.wait_ms` holds all the arithmetic and is pure.
+namespace hlaut
+
+/// How often to try again after an error that can pass. The defaults are those of TypeSafe's own SDKs, see
+/// docs/wire.md section 10.
+@derive(Copy, Eq, Show)
+pub struct Retry {
+    /// Tries after the first one; 0 turns retries off.
+    pub max: u32 = 2
+    /// The wait before the first retry. It doubles for each one after that.
+    pub first_ms: u64 = 500
+    /// The longest wait we choose ourselves.
+    pub cap_ms: u64 = 5_000
+    /// For a whole call, with all its tries and waits. A try gets no more time than is left of it.
+    pub budget_ms: u64 = 30_000
+}
+
+/// How long to wait before trying again, or `.None` to give up and report `error`.
+///
+/// `retries` counts those already made, and `spent_ms` is the time since the call began: a wait that would
+/// reach the budget is not worth starting. `dice` takes off up to a quarter of our own waits, so that
+/// clients that failed together don't all come back together. The server's wait is taken as it is.
+pub fn Retry.wait_ms(retry: Retry, error: Error, retries: u32, spent_ms: u64, dice: u8) -> Option<u64> {
+    if retries >= retry.max || !error.is_temporary() { return .None }
+    let asked: Option<u64> = match error { .Api { wait_ms, .. } => wait_ms, _ => .None }
+    let wait = asked ?? spread(retry.backoff_ms(retries), dice)
+    if std.u64.saturating_add(spent_ms, wait) >= retry.budget_ms { .None } else { .Some(wait) }
+}
+
+priv fn spread(ms: u64, dice: u8) -> u64 { ms - ms / 1_024 * dice.to_u64() - ms % 1_024 * dice.to_u64() / 1_024 }
+
+priv fn Retry.backoff_ms(retry: Retry, retries: u32) -> u64 {
+    let wait = std.num.min(retry.first_ms, retry.cap_ms)
+    for _ in 0..retries {
+        // Stop at the cap, so that many retries neither overflow nor take long to count.
+        if wait == 0 || wait >= retry.cap_ms { break }
+        wait = std.num.min(std.u64.saturating_mul(wait, 2), retry.cap_ms)
+    }
+    wait
+}

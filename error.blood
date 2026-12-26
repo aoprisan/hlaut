@@ -1,0 +1,67 @@
+/// What can go wrong, and what the server said about it.
+namespace hlaut
+
+/// Never holds the key or the state.
+@derive(Eq, Show)
+pub enum Error {
+    /// The request was not sent.
+    Setup { why: str }
+    /// The server answered with an error status.
+    Api { status: u16, message: str, request_id: Option<str>, wait_ms: Option<u64> }
+    /// No answer arrived.
+    Network { why: str }
+    TimedOut
+    /// The task that was waiting for the answer was cancelled.
+    Cancelled
+    /// The server answered, but not with what the rubric asked for.
+    Unexpected { why: str }
+}
+
+/// Whether the same request could work later: 408, 429 and every 5xx (529 is "overloaded").
+pub fn Error.is_temporary(error: Error) -> bool {
+    match error {
+        .Api { status, .. } => status == 408 || status == 429 || status >= 500,
+        .Network { .. } | .TimedOut => true,
+        .Setup { .. } | .Unexpected { .. } | .Cancelled => false,
+    }
+}
+
+/// The message in an error body. The order is that of TypeSafe's own SDKs, see docs/wire.md section 4.
+pub fn error_message(status: u16, body: str) -> str {
+    let found = try { find_message(std.json.Cursor.new(std.bytes.of_str(body)))? } catch { std.json.Bad { .. } => .None }
+    if found is .Some(message) { return message.clone() }
+    if body.trim().is_empty() { return "$status (no body)" }
+    if body.len() <= 200 { body.clone() } else { "${body[0..body.floor_char_boundary(200)]}…" }
+}
+
+priv fn find_message(body: std.json.Cursor) -> Option<str> fails { std.json.Bad } {
+    if body.kind()? != .Object { return .None }
+    if text_at(body, "error")? is .Some(text) { return .Some(text.clone()) }
+    if body.opt_field("error")? is .Some(error) && error.kind()? == .Object {
+        if text_at(error, "message")? is .Some(text) { return .Some(text.clone()) }
+    }
+    if text_at(body, "message")? is .Some(text) { return .Some(text.clone()) }
+    if text_at(body, "detail")? is .Some(text) { return .Some(text.clone()) }
+    let .Some(detail) = body.opt_field("detail")? else { return .None }
+    if detail.kind()? == .Object { return text_at(detail, "message")? }
+    if detail.kind()? != .Array { return .None }
+    let all: Vec<str> = []
+    while detail.next_elem()? is .Some(entry) {
+        let path: Vec<str> = []
+        if entry.opt_field("loc")? is .Some(loc) {
+            let parts = loc
+            while parts.next_elem()? is .Some(part) {
+                let name = if part.kind()? == .Str { part.as_str()? } else { "${part.as_u64()?}" }
+                if name != "body" { path.push(name) }
+            }
+        }
+        all.push("${std.text.join(path, ".")}: ${text_at(entry, "msg")? ?? ""}")
+    }
+    .Some(std.text.join(all, "; "))
+}
+
+/// A field that is text; anything else is `.None`.
+priv fn text_at(from: std.json.Cursor, name: str) -> Option<str> fails { std.json.Bad } {
+    let .Some(value) = from.opt_field(name)? else { return .None }
+    if value.kind()? == .Str { .Some(value.as_str()?) } else { .None }
+}
