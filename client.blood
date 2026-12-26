@@ -106,7 +106,7 @@ priv fn send(jev: Jev, body: str) -> Received needs { http.Client, std.sys.Clock
 }
 
 priv fn send_all(jev: Jev, bodies: Vec<str>, at_once: u64) -> Vec<Result<Received, Error>> needs { http.Client, std.sys.Clock, std.sys.Random } {
-    let at_once = std.num.clamp(at_once, 1, http.CLIENT_DEFAULT_BATCH_CONNS_PER_HOST)
+    let most = std.num.clamp(at_once, 1, http.CLIENT_DEFAULT_BATCH_CONNS_PER_HOST)
     let results: Vec<Result<Received, Error>> = []
     let open: Vec<u64> = []
     for i in 0..bodies.len() {
@@ -118,7 +118,7 @@ priv fn send_all(jev: Jev, bodies: Vec<str>, at_once: u64) -> Vec<Result<Receive
         let reqs: Vec<http.ClientRequest> = []
         for i in open {
             // `http` counts the whole time from the start of the round, also while a request waits for its turn.
-            let turns = (open.len() - 1) / at_once + 1
+            let turns = (open.len() - 1) / most + 1
             match try request(jev, bodies[i], std.u64.saturating_mul(jev.timeout_ms, turns), retries) {
                 .Ok(req) => {
                     let timeout = req.timeout
@@ -137,7 +137,7 @@ priv fn send_all(jev: Jev, bodies: Vec<str>, at_once: u64) -> Vec<Result<Receive
         let roll = dice()
         let longest: u64 = 0
         let again: Vec<u64> = []
-        let answers = http.Client.execute_all(reqs, at_once)
+        let answers = http.Client.execute_all(reqs, most)
         for k in 0..open.len() {
             let result = try received(answers[k].clone())
             if result is .Err(error) && jev.retry.wait_ms(error, retries, 0, roll) is .Some(wait) {
@@ -180,7 +180,8 @@ priv fn dice() -> u8 needs { std.sys.Random } {
 /// The body of a request, as JSON text.
 pub fn request_body<T: Rubric>(model: str, state: State) -> str {
     let about = match state { .Text { text } => std.json.encode(text), .Json { json } => json.clone() }
-    "{\"model\":${std.json.encode(model)},\"state\":$about,\"questions\":${questions_of<T>()}}"
+    // In this order, a recording has the same name as in the Rust client.
+    "{\"state\":$about,\"model\":${std.json.encode(model)},\"questions\":${questions_of<T>()}}"
 }
 
 @derive(std.Json)
@@ -220,7 +221,8 @@ priv fn http_error(error: http.ClientError) -> Error {
             .Timeout { .. } => .TimedOut,
             .Cancelled => .Cancelled,
             // These come out the same every time, so they must not look like a lost connection.
-            .InvalidUrl { .. } | .InvalidHeader { .. } | .Insecure => .Setup { why: "$kind" },
+            .InvalidUrl { detail } => .Setup { why: detail.clone() },
+            .InvalidHeader { .. } | .Insecure => .Setup { why: "$kind" },
             _ => .Network { why: "$kind" },
         },
         // An answer arrived, but not one we can read: too large, or badly encoded.

@@ -43,6 +43,15 @@ Errors that can pass are tried again: twice, after about 0.5 s and 1 s or when t
 
 `jev.ask_all<Triage>(states, 16)` asks about many states, 16 at a time, and gives a result for each in their order. Provide `http.Client.Live` for it: `http.ClientFetch` sends one after the other. [`examples/many.blood`](examples/many.blood) sorts a file this way.
 
+For tests, or to run something again for free, keep the answers in files:
+
+```blood
+provide { http.Client.Live, hlaut.Record("answers") } { .. }  // asks, and keeps what comes back
+provide { hlaut.Replay("answers") } { .. }                    // never touches the network
+```
+
+The files never hold your key or the state. They have the same names as those of [the Rust client](https://github.com/aoprisan/typesafe-ai-rust-sdk), which can read them.
+
 A doc comment is part of the program here: change it, and you ask a different question.
 
 ## Install

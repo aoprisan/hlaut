@@ -1,0 +1,143 @@
+/// Keeps answers in files and plays them back, for tests and for repeated runs that cost nothing.
+///
+///     provide { http.Client.Live, hlaut.Record("answers") } { .. }
+///     provide { hlaut.Replay("answers") } { .. }
+///
+/// One file for each request: `<sha256 of its body>.json`, with the body of the answer. The key and all
+/// headers are left out, so a replayed `Reply` has no `request_id`. The state isn't in the file either, but
+/// an answer to a `Score` repeats the texts of its levels. TypeSafe's Rust client by the same author reads
+/// and writes the same files.
+namespace hlaut
+
+/// Sends every request, and keeps the answers that succeeded. An older file for the same request is
+/// replaced. If a file can't be written, the call fails with `Unexpected` and isn't repeated.
+pub layer Record(move dir: str): http.Client needs { http.Client, std.sys.Fs } {
+    let kept: std.sync.Mutex<Kept> = std.sync.Mutex.new<Kept>(Kept { cap: http.next_client_issuer() })
+
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } {
+        kept_open(kept, saved(dir, req, try http.Client.execute(req))?)
+    }
+    fn read_body(mut handle: http.BodyHandle, max_bytes: u64) -> http.ClientBodyChunk fails { http.ClientError } {
+        kept_read(kept, handle, max_bytes)?
+    }
+    fn close_body(move handle: http.BodyHandle) fails { http.ClientError } { kept_close(kept, move handle)? }
+    fn execute_all(reqs: [http.ClientRequest], max_in_flight: u64) -> Vec<Result<http.ClientResponse, http.ClientError>> {
+        let answers = http.Client.execute_all(reqs, max_in_flight)
+        let all: Vec<Result<http.ClientResponse, http.ClientError>> = []
+        for i in 0..answers.len() { all.push(try saved(dir, reqs[i], answers[i].clone())) }
+        all
+    }
+}
+
+/// Answers from the files alone and never touches the network. A request without a file fails with `Setup`.
+/// The `Jev` needs a key, but it can be any text.
+pub layer Replay(move dir: str): http.Client needs { std.sys.Fs } {
+    let kept: std.sync.Mutex<Kept> = std.sync.Mutex.new<Kept>(Kept { cap: http.next_client_issuer() })
+
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } { kept_open(kept, replayed(dir, req)?) }
+    fn read_body(mut handle: http.BodyHandle, max_bytes: u64) -> http.ClientBodyChunk fails { http.ClientError } {
+        kept_read(kept, handle, max_bytes)?
+    }
+    fn close_body(move handle: http.BodyHandle) fails { http.ClientError } { kept_close(kept, move handle)? }
+    fn execute_all(reqs: [http.ClientRequest], max_in_flight: u64) -> Vec<Result<http.ClientResponse, http.ClientError>> {
+        let _ = max_in_flight
+        let all: Vec<Result<http.ClientResponse, http.ClientError>> = []
+        for req in reqs { all.push(try replayed(dir, req)) }
+        all
+    }
+}
+
+/// Where the answer to a request body is kept.
+pub fn recording_path(dir: str, body: str) -> str {
+    let name: Vec<u8> = []
+    for byte in std.crypto.sha256(std.bytes.of_str(body)) { name.push_hex(byte.to_u64(), 2, .Lower) }
+    "${dir.strip_suffix("/") ?? dir}/${std.text.from_utf8_lossy(name)}.json"
+}
+
+priv fn path_of(dir: str, req: http.ClientRequest) -> str {
+    recording_path(dir, if req.body is .Json { data } { data.clone() } else { "" })
+}
+
+priv fn saved(dir: str, req: http.ClientRequest, result: Result<http.ClientResponse, http.ClientError>) -> http.ClientResponse needs { std.sys.Fs } fails { http.ClientError } {
+    let resp = match result { .Ok(resp) => resp.clone(), .Err(error) => fail error.clone() }
+    // An answer that isn't JSON came from something in between, and must not be played back forever.
+    if !resp.is_ok() || !is_object(resp.bytes()) { return resp }
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        let bytes = resp.body.clone()
+        if bytes[bytes.len() - 1] != '\n' { bytes.push('\n') }
+        std.sys.Fs.write(path_of(dir, req), bytes)?
+    } catch {
+        std.sys.IoError { path, kind } => fail http.ClientError.Response {
+            method: req.method, url: req.url.clone(), status: resp.status, headers: resp.headers.clone(), body: [],
+            kind: .Decode { detail: "the answer can't be recorded in $path: $kind" },
+        },
+    }
+    resp
+}
+
+priv fn replayed(dir: str, req: http.ClientRequest) -> http.ClientResponse needs { std.sys.Fs } fails { http.ClientError } {
+    let path = path_of(dir, req)
+    let body = try { std.sys.Fs.read(path)? } catch {
+        // Of the errors that `http` has, this is one that nobody tries again.
+        std.sys.IoError { kind, .. } => fail http.ClientError.Request {
+            method: req.method, url: req.url.clone(), kind: .InvalidUrl { detail: "no recording at $path ($kind); nothing was sent" },
+        },
+    }
+    http.ClientResponse { status: 200, body, method: req.method, url: req.url.clone() }
+}
+
+priv fn is_object(bytes: [u8]) -> bool {
+    try {
+        let whole = std.json.Cursor.new(bytes)
+        whole.kind()? == .Object && whole.raw()?.len > 0
+    } catch { std.json.Bad { .. } => false }
+}
+
+// Bodies that are read from memory. `http.Client` hands out a handle for each.
+
+priv struct Kept {
+    cap: http.BodyMintCap
+    bodies: Vec<Body> = []
+}
+
+/// `at` is how far it has been read. Closing one empties it; its handle is gone then, so nobody can read it.
+priv struct Body { bytes: Vec<u8>, at: u64 = 0 }
+
+priv fn kept_open(kept: std.sync.Mutex<Kept>, resp: http.ClientResponse) -> http.OpenedResponse {
+    let (cap, slot) = std.sync.Mutex.with(kept) { mut all =>
+        all.bodies.push(Body { bytes: resp.body.clone() })
+        (all.cap, all.bodies.len() - 1)
+    }
+    http.OpenedResponse.new(resp.status, resp.headers.clone(), http.BodyHandle.mint(cap, slot.to_u32(), 0))
+}
+
+priv fn kept_read(kept: std.sync.Mutex<Kept>, handle: http.BodyHandle, max_bytes: u64) -> http.ClientBodyChunk fails { http.ClientError } {
+    let found: Option<http.ClientBodyChunk> = std.sync.Mutex.with(kept) { mut all =>
+        match http.BodyHandle.parts(all.cap, handle) {
+            .Some((slot, _)) => .Some(next_piece(mut all.bodies[slot.to_u64()], max_bytes)),
+            .None => .None,
+        }
+    }
+    found ?? fail http.invalid_body_handle_error(.Get, "", "this body belongs to another client")
+}
+
+priv fn next_piece(mut body: Body, max_bytes: u64) -> http.ClientBodyChunk {
+    let end = std.num.min(std.u64.saturating_add(body.at, max_bytes), body.bytes.len())
+    let data = body.bytes[body.at..end].to_vec()
+    body.at = end
+    http.ClientBodyChunk { data, done: end == body.bytes.len() }
+}
+
+priv fn kept_close(kept: std.sync.Mutex<Kept>, move handle: http.BodyHandle) fails { http.ClientError } {
+    let known = std.sync.Mutex.with(kept) { mut all =>
+        match http.BodyHandle.unpack(all.cap, move handle) {
+            .Some((slot, _)) => {
+                all.bodies[slot.to_u64()] = Body { bytes: [] }
+                true
+            },
+            .None => false,
+        }
+    }
+    if !known { fail http.invalid_body_handle_error(.Get, "", "this body belongs to another client") }
+}

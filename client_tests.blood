@@ -13,7 +13,7 @@ priv fn asked(status: u16, body: str) -> Result<Reply<Damage>, Error> needs { ht
 
 test "the request body has the model, the state and the questions" {
     assert request_body<Damage>("jev-latest", .Text { text: "It arrived \"cracked\"." }) ==
-        r#"{"model":"jev-latest","state":"It arrived \"cracked\".","questions":{"damaged":{"type":"noul","instructions":"Does the message report a damaged item?"}}}"#
+        r#"{"state":"It arrived \"cracked\".","model":"jev-latest","questions":{"damaged":{"type":"noul","instructions":"Does the message report a damaged item?"}}}"#
     assert request_body<Damage>("m", .Json { json: r#"{"a":[1]}"# }).contains(r#""state":{"a":[1]},"#)
 }
 

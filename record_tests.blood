@@ -1,0 +1,79 @@
+namespace hlaut
+
+@derive(std.Json, Rubric, Copy, Eq, Show)
+priv struct Urgency {
+    /// The message conveys urgency
+    is_urgent: Yes
+}
+
+priv const URGENT: str = r#"{"model":"jev-1.14.0","answers":{"is_urgent":{"type":"noul","noul":0.97}},"usage":{"input_tokens":20}}"#
+priv const PAYOUT: str = "The payout failed again."
+/// From the Rust client's own test: its name for the same request.
+priv const PAYOUT_FILE: str = "answers/4bb6a561cd7ce28500dc6aa8fc821771e45e4f811f1195c2441263651a7dca55.json"
+
+test "a recording has the name that the Rust client gives it" {
+    assert recording_path("answers/", request_body<Urgency>("jev-latest", .Text { text: PAYOUT })) == PAYOUT_FILE
+}
+
+test "what is recorded plays back without the network" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
+        provide { http.Client.Stub(http.ClientStubConfig.empty().with_chunk_size(7)), Record("answers") } {
+            http.ClientStubCtrl.on_post("/v1/systemone", 200, URGENT)
+            let reply = Jev.new("sk-secret").ask<Urgency>(.Text { text: PAYOUT })?
+            assert reply.answers.is_urgent.probability == 0.97
+            for result in Jev.new("sk-secret").ask_all<Urgency>([.Text { text: "a" }, .Text { text: "b" }], 2) { assert result.is_ok() }
+        }
+        assert std.sys.Fs.read_text(PAYOUT_FILE)? == "$URGENT\n"
+        assert std.sys.Fs.list("answers")?.len() == 3
+        provide { Replay("answers") } {
+            let jev = Jev.new("any")
+            let reply = jev.ask<Urgency>(.Text { text: PAYOUT })?
+            assert reply == Reply { answers: Urgency { is_urgent: Yes { probability: 0.97 } }, model: "jev-1.14.0", usage: Usage { input_tokens: 20 }, request_id: .None }
+            let all = jev.ask_all<Urgency>([.Text { text: "b" }, .Text { text: "never asked" }], 2)
+            assert all[0].is_ok()
+            assert all[1] is .Err(.Setup { why }) && why.contains("no recording at answers/") && !why.contains("never asked")
+            // Another question about the same state is another request.
+            let other = try jev.ask<Damage>(.Text { text: PAYOUT })
+            assert other is .Err(.Setup { .. })
+            assert std.sys.Clock.Test.reading() == 0
+        }
+    }
+}
+
+test "only an answer that succeeded is recorded, and it is asked for in the end" {
+    provide { std.sys.MemFs, http.Client.Stub(.empty()), std.sys.Clock.Test, Dice0, Script([step(529, []), step(200, [])]), Record("answers") } {
+        let _ = Jev.new("k").ask<Damage>(.Text { text: "x" })?
+        assert std.sys.Fs.list("answers")?.len() == 1
+    }
+    for (status, body) in [(400u16, "{}"), (200, "<html>"), (200, "")] {
+        provide { std.sys.MemFs, http.Client.Stub(.empty()), std.sys.Clock.Test, std.sys.Random.Fixed, Record("answers") } {
+            http.ClientStubCtrl.on_post("/v1/systemone", status, body)
+            assert (try Jev.new("k").ask<Damage>(.Text { text: "x" })).is_err()
+            assert !std.sys.Fs.exists("answers")?
+        }
+    }
+}
+
+test "an answer that can't be kept is an error, but isn't paid for twice" {
+    provide { std.sys.MemFs, http.Client.Stub(.empty()), std.sys.Clock.Test, std.sys.Random.Fixed, Record("answers") } {
+        std.sys.Fs.write("answers", std.bytes.of_str("a file in the way"))?
+        http.ClientStubCtrl.on_post("/v1/systemone", 200, YES)
+        let result = try Jev.new("k").ask<Damage>(.Text { text: "x" })
+        assert result is .Err(.Unexpected { why }) && why.contains("can't be recorded")
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "a body is read in pieces" {
+    provide { std.sys.MemFs, Replay("answers") } {
+        std.sys.Fs.make_dir_all("answers")?
+        std.sys.Fs.write(recording_path("answers", "{}"), std.bytes.of_str("12345"))?
+        let opened = http.Client.open(http.ClientRequest.post("https://a/b").with_json_body("{}"))?
+        let (status, _, handle) = opened.into_parts()
+        defer http.Client.close_body_quiet(move handle)
+        assert status == 200
+        assert http.Client.read_body(mut handle, 3)? == http.ClientBodyChunk { data: std.bytes.of_str("123"), done: false }
+        assert http.Client.read_body(mut handle, 3)? == http.ClientBodyChunk { data: std.bytes.of_str("45"), done: true }
+        assert http.Client.read_body(mut handle, 3)? == http.ClientBodyChunk { data: [], done: true }
+    }
+}
