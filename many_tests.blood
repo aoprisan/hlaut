@@ -12,6 +12,10 @@ priv layer Desk: http.Client needs { http.Client, http.ClientStubCtrl } {
                 else if text.contains("always") || (text.contains("busy") && !again) { (529, "") }
                 else if text.contains("odd") { (200, "{}") }
                 else { (200, YES.replace("0.9", if text.contains("one") { "0.1" } else { "0.2" })) }
+            if text.contains("slow") {
+                all.push(.Err(.Request { method: .Post, url: "", kind: .Timeout { phase: .Header } }))
+                continue
+            }
             http.ClientStubCtrl.set_default_reply(.Some(.Ok { status, body: std.bytes.of_str(body) }))
             all.push(try http.Client.execute(req))
         }
@@ -55,11 +59,14 @@ test "if nobody answers, the rest is not sent" {
         for i in 0..100 { states.push(.Text { text: "$i" }) }
         let all = Jev.new("k").ask_all<Damage>(states, 4)
         assert all.len() == 100
-        for result in all { assert result == .Err(.TimedOut) }
+        for i in 0..100 { assert all[i] == .Err(if i < 48 { .TimedOut } else { .Network { why: NOT_SENT.clone() } }) }
         // A piece of 16 in each of the three rounds, and never more than four timeouts to connect.
         let sent = http.ClientStubCtrl.requests()
         assert sent.len() == 48
-        for req in sent { assert req.timeout.connect_ms == 40_000 }
+        for req in sent {
+            assert req.timeout.connect_ms == 40_000
+            assert !req.headers.contains("X-TypeSafe-Retry-Count")
+        }
     }
 }
 
@@ -88,5 +95,20 @@ test "a form goes to many states as well" {
         assert bad.len() == 2
         for result in bad { assert result is .Err(.Setup { .. }) }
         assert http.ClientStubCtrl.request_count() == 4
+    }
+}
+
+test "a few slow states don't keep the others from their turn" {
+    provide { http.Client.Stub(.empty()), std.sys.Clock.Test, Dice0, Desk } {
+        let all = Jev.new("k").ask_all<Damage>(about(["slow", "slow", "slow", "slow", "one", "two"]), 1)
+        for i in 0..4 { assert all[i] == .Err(.TimedOut) }
+        assert all[4].is_ok() && all[5].is_ok()
+        assert !http.ClientStubCtrl.requests()[0].headers.contains("X-TypeSafe-Retry-Count")
+        // Silent rounds count only in a row: here there are three, with an answer in between.
+        let texts: Vec<str> = []
+        for i in 0..20 { texts.push(if i == 8 || i == 19 { "one" } else { "slow" }) }
+        assert Jev.new("k").ask_all<Damage>(about(texts), 1)[19].is_ok()
+        let mixed = Jev.new("k").ask_all<Damage>(about(["slow", "one", "slow", "one", "slow", "one", "slow", "one", "busy"]), 1)
+        assert mixed[0] == .Err(.TimedOut) && mixed[8].is_ok()
     }
 }

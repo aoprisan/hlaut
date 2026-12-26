@@ -32,7 +32,7 @@ pub fn error_message(status: u16, body: str) -> str {
     if found is .Some(message) { return message.clone() }
     if body.trim().is_empty() { return "$status (no body)" }
     // Such a body can repeat the whole request, so only its kind is told.
-    if is_json(body) { return "$status (${kind_of(body)})" }
+    if body.contains("{") || body.contains("[") { return "$status (${kind_of(body)})" }
     if body.len() <= 200 { body.clone() } else { "${body[0..body.floor_char_boundary(200)]}…" }
 }
 
@@ -74,13 +74,6 @@ priv fn text_at(from: std.json.Cursor, name: str) -> Option<str> fails { std.jso
     if value.kind()? == .Str { .Some(value.as_str()?) } else { .None }
 }
 
-priv fn is_json(body: str) -> bool {
-    try {
-        let whole = std.json.Cursor.new(std.bytes.of_str(body))
-        whole.raw()?.len == body.trim().len()
-    } catch { std.json.Bad { .. } => false }
-}
-
 /// The `type` of an error without a message, if it is a short name.
 priv fn kind_of(body: str) -> str {
     let found: Option<str> = try {
@@ -89,5 +82,5 @@ priv fn kind_of(body: str) -> str {
         let inner: Option<std.json.Cursor> = if whole.opt_field("detail")? is .Some(detail) { .Some(detail) } else { whole.opt_field("error")? }
         if inner is .Some(detail) && detail.kind()? == .Object { text_at(detail, "type")? } else { .None }
     } catch { std.json.Bad { .. } => .None }
-    if found is .Some(name) && name.len() <= 60 && !name.contains(" ") { name.clone() } else { "no message" }
+    if found is .Some(name) && !name.is_empty() && name.len() <= 60 && !name.contains(" ") { name.clone() } else { "no message" }
 }

@@ -11,7 +11,8 @@
 - `usage` is never a reason to lose an answer that was paid for. Its counts are `Option<u64>`, and what isn't a count is `.None`.
 - A question in a rubric can't have a default value. It would stand for a missing answer.
 - A state in JSON has to be one object, array or text. Anything else could add fields to the request.
-- An error body without a message we know is reported by its status and its `type`, since the rest can repeat the state.
+- An error body without a message we know is reported by its status and its `type`, since the rest can repeat the state. So is one that only looks like JSON.
+- Two answers, or two fields of an answer, with one name are refused, as `std.Json` does.
 
 **Consequences.**
 

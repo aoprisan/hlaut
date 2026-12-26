@@ -3,13 +3,14 @@
 namespace hlaut
 
 /// Goes in a `State.Pictured`. The model sees it wherever its name stands, in the state or in a question, so
-/// the name has to stand somewhere.
+/// the name has to stand somewhere. It is found inside other words too ("cat" in "category"), so choose one
+/// that can't be there by accident.
 @derive(Eq, Show)
 pub struct Image { priv name: str, priv format: str, priv base64: str }
 
 /// A PNG or a JPEG. The API wants sides of 280 to 1568 pixels and at most 16 MiB.
 pub fn Image.new(name: str, bytes: [u8]) -> Image fails { Error } {
-    if name.is_empty() { fail .Setup { why: "an image needs a name" } }
+    if name.trim().is_empty() || name.len() > 1024 { fail .Setup { why: "an image needs a name of 1 to 1024 bytes" } }
     let format = if starts(bytes, PNG) { "png" } else if starts(bytes, JPEG) { "jpeg" } else {
         fail .Setup { why: "the image `$name` is not a PNG or a JPEG" }
     }

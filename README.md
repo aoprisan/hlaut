@@ -43,7 +43,7 @@ A missing answer, an option you didn't offer or a number outside its range is an
 
 Errors that can pass are tried again: twice, after about 0.5 s and 1 s or when the server says, and all within 30 s. `jev.retry` and `jev.timeout` change that: `jev.timeout = std.time.seconds(5)`.
 
-`jev.models()` lists the models. `jev.headers` takes the headers that a gateway wants, and `jev.long_context = true` makes room for 262k tokens instead of 64k, which TypeSafe calls experimental.
+`jev.model = "jev-1.16.0"` fixes the version. Do that once you have chosen thresholds, since `jev-latest` moves and the numbers move with it. `jev.models()` lists the names. `jev.headers` takes the headers that a gateway wants, and `jev.long_context = true` makes room for 262k tokens instead of 64k, which TypeSafe calls experimental.
 
 `jev.ask_all<Triage>(states, 16)` asks about many states, 16 at a time, and gives a result for each in their order. `ask_form_all` does the same for a `Form`. Provide `http.Client.Live` for it: `http.ClientFetch` sends one after the other. [`examples/many.blood`](examples/many.blood) sorts a file this way.
 
