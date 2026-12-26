@@ -93,6 +93,6 @@ Package {
 
 ## Work on it
 
-`just ci` checks and tests, also that bad rubrics are refused. `just e2e` runs the examples against a fake server on your machine. `just example "some text"`, `just battery` and `just photo picture.jpg` ask the real API and need `TYPESAFE_API_KEY`. The plan is in [PLAN.md](PLAN.md).
+In a new clone, run `just setup` first. `just ci` checks and tests, also that bad rubrics are refused. `just e2e` runs the examples against a fake server on your machine. `just example "some text"`, `just battery` and `just photo picture.jpg` ask the real API and need `TYPESAFE_API_KEY`. GitHub runs `just ci`, `just lint` and `just e2e` on every push. The plan is in [PLAN.md](PLAN.md).
 
 *Hlaut* is Old Norse for the blood of a sacrifice, which was sprinkled with twigs and may have been read for omens.
