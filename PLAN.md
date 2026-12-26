@@ -8,7 +8,7 @@ The seed has the derives, the encoding, the decoding and the requests. It has no
 3. **Retries.** Done: ADR 0004. `docs/wire.md` section 10: 2 retries, 0.5 s to 5 s with 25% subtractive jitter, `retry-after-ms` then `retry-after`, 30 s in all, `X-TypeSafe-Retry-Count`. The arithmetic is a pure function of the attempt, the hint, the elapsed time and a random number. `http.execute_with_retry` doesn't retry POST by default and doesn't list 529, so check whether it can be used at all before writing our own. Test with `std.sys.Clock` simulated: no real waiting.
 4. **Many at once.** Done: ADR 0005. `ask_all<T>(states)` over `http.Client.execute_all`, one `Result` per state, in order. Measure it on a local server.
 5. **Record and replay.** Done: ADR 0006. A layer over `http.Client` that saves responses to a file and plays them back, as the Rust and Scala clients do. Never save the key.
-6. **Questions known only at run time.** An untyped request and reply, for a rubric that comes from a file.
+6. **Questions known only at run time.** Done: ADR 0007. An untyped request and reply, for a rubric that comes from a file.
 7. **Images and `box`.** `docs/wire.md` section 8. Experimental in the API, so mark it so here.
 8. **Release.** README, a second example (review a battery dispatch plan, as in zig-jev), `CHANGELOG.md`, tag `v0.1.0`, then the awesome-blood lists.
 

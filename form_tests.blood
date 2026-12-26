@@ -1,0 +1,94 @@
+namespace hlaut
+
+priv fn triage_form() -> Form {
+    let form = Form.new()
+    form.choice("department", "Which team should handle \"this\"", [
+        Described { name: "billing", about: "Payment or subscription issues" },
+        Described { name: "technical", about: "Bugs or integration problems" },
+        Described { name: "sales", about: "" },
+    ])
+    form.score("frustration", "How frustrated", ["Calm", "Frustrated", "Very angry"])
+    form.yes("is_urgent", "The message conveys urgency")
+    form
+}
+
+test "a form asks the same as a rubric" {
+    assert triage_form().to_json() == questions_of<Triage>()
+    assert Form.from_json(questions_of<Triage>())? == triage_form()
+}
+
+test "a form keeps structured texts and unusual names as they are" {
+    let json = r#"{"a \"b\" ă":{"type":"noul","instructions":{"q":[1,{"x":null}]}},"b":{"type":"new","y":1}}"#
+    let form = Form.from_json("  $json\n")?
+    assert form.to_json() == json
+    let reply = form.read(r#"{"model":"m","answers":{"a \"b\" ă":{"type":"noul","noul":0.5},"b":{"type":"new","z":[2]}}}"#, .None)?
+    assert reply.answers.get("a \"b\" ă")? == Answer.Yes { answer: Yes { probability: 0.5 } }
+    assert reply.answers.get("b")? == Answer.Other { json: r#"{"type":"new","z":[2]}"# }
+    assert reply.usage == Usage {}
+}
+
+test "answers come back under the names of the questions" {
+    provide { http.Client.Stub(.empty()), std.sys.Clock.Test, std.sys.Random.Fixed } {
+        http.ClientStubCtrl.on_post("/v1/systemone", 200, REPLY)
+        let reply = Jev.new("k").ask_form(triage_form(), .Text { text: "x" })?
+        assert reply.answers.len() == 3
+        assert reply.answers.get("department")? is .Choice { answer } && answer.value == "technical" && answer.confidence == 0.596
+        assert reply.answers.get("frustration")? is .Score { answer } && answer.value == 1.035
+        assert reply.answers.get("is_urgent")? is .Yes { answer } && answer.is_yes(0.9)
+        assert reply.usage.input_tokens == 312
+        let sent = http.ClientStubCtrl.requests()
+        assert sent[0].body == http.ClientBody.Json { data: request_body<Triage>("jev-latest", .Text { text: "x" }) }
+    }
+}
+
+test "an answer that doesn't fit the form is refused" {
+    for (from, to) in [
+        ("\"choice\": \"technical\"", "\"choice\": \"legal\""),
+        ("\"is_urgent\"", "\"other\""),
+        ("\"type\": \"noul\", \"noul\"", "\"type\": \"score\", \"noul\""),
+        ("\"noul\": 0.999", "\"noul\": \"yes\""),
+        ("\"model\"", "\"modell\""),
+    ] {
+        let text = REPLY.replace(from, to)
+        assert text != REPLY
+        let result = try triage_form().read(text, .None)
+        assert result is .Err(.Unexpected { .. })
+    }
+    // Sent as `null`, but still an option.
+    assert triage_form().read(REPLY.replace("\"choice\": \"technical\"", "\"choice\": \"sales\""), .None)?.answers.len() == 3
+}
+
+priv fn many_texts(count: u64) -> str {
+    let all: Vec<str> = []
+    for i in 0..count { all.push("\"t$i\"") }
+    std.text.join(all, ",")
+}
+
+test "a form that the API would refuse is not sent" {
+    for (json, about) in [
+        ("[]", "not a JSON object"), ("{", "not a JSON object"), ("{} {}", "after the questions"), ("{}", "at least one"),
+        (r#"{"a":1}"#, "`a`: it isn't an object"),
+        (r#"{"a":{}}"#, "`a`: it isn't an object"),
+        (r#"{"a":{"type":"noul"}}"#, "`a`: it has no text"),
+        (r#"{"a":{"type":"noul","instructions":"x"},"a":{"type":"noul","instructions":"x"}}"#, "two questions `a`"),
+        (r#"{"a":{"type":"choice"}}"#, "no `criteria`"),
+        (r#"{"a":{"type":"choice","criteria":["x"]}}"#, "not an object"),
+        (r#"{"a":{"type":"choice","criteria":{}}}"#, "0 options"),
+        (r#"{"a":{"type":"score","criteria":{"0":"x"}}}"#, "not a list"),
+    ] {
+        let result = try Form.from_json(json)
+        assert result is .Err(.Setup { why }) && why.contains(about)
+    }
+    let levels = try Form.from_json("{\"a\":{\"type\":\"score\",\"criteria\":[${many_texts(11)}]}}")
+    assert levels is .Err(.Setup { why }) && why.contains("11 levels")
+    assert Form.from_json("{\"a\":{\"type\":\"score\",\"criteria\":[${many_texts(10)}]}}")?.to_json().len() > 0
+    let options = try Form.from_json("{\"a\":{\"type\":\"choice\",\"criteria\":{${many_texts(256).replace(",", ":null,")}:null}}}")
+    assert options is .Err(.Setup { why }) && why.contains("256 options")
+    provide { http.Client.Stub(.empty()), std.sys.Clock.Test, std.sys.Random.Fixed } {
+        let form = Form.new()
+        form.raw("a", "{\"type\":\"new\"},\"b\":{}")
+        let result = try Jev.new("k").ask_form(form, .Text { text: "x" })
+        assert result is .Err(.Setup { why }) && why.contains("after its JSON")
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}

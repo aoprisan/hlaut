@@ -43,6 +43,14 @@ Errors that can pass are tried again: twice, after about 0.5 s and 1 s or when t
 
 `jev.ask_all<Triage>(states, 16)` asks about many states, 16 at a time, and gives a result for each in their order. Provide `http.Client.Live` for it: `http.ClientFetch` sends one after the other. [`examples/many.blood`](examples/many.blood) sorts a file this way.
 
+Questions from a file, or written by your users, go in a `Form`. It checks at run time what the compiler checks for a struct:
+
+```blood
+let form = hlaut.Form.from_json(text)?  // {"spam": {"type": "noul", "instructions": "Is this spam?"}}
+let reply = jev.ask_form(form, state)?
+if reply.answers.get("spam")? is .Yes { answer } && answer.is_yes(0.9) { .. }
+```
+
 For tests, or to run something again for free, keep the answers in files:
 
 ```blood

@@ -99,9 +99,9 @@ pub fn derive_options(s: std.meta.Schema) -> std.meta.DerivePlan {
     }
 }
 
-/// Refuses an enum with more variants than the API takes: 255 options, or 10 levels (docs/wire.md section 6).
+/// Refuses an enum with more variants than the API takes.
 priv fn check_count(s: std.meta.Schema, f: std.meta.Field) fails { std.meta.Refused } {
-    for (kind, most, what) in [("hlaut.Choice", 255u64, "options"), ("hlaut.Score", 10u64, "levels")] {
+    for (kind, most, what) in [("hlaut.Choice", MOST_OPTIONS, "options"), ("hlaut.Score", MOST_LEVELS, "levels")] {
         if std.meta.instance_item(s, f.ty, kind) is .Some(ty) && std.meta.ty_node(s, ty) is .Named { def, .. } {
             let info = std.meta.def_info(s, def)
             if info.shape is .Enum { variants, .. } && variants.len() > most {

@@ -46,29 +46,31 @@ impl Question for Yes {
 }
 
 impl<E: Options> Question for Choice<E> {
-    fn write_question(mut out: str, ask: str) {
-        out.push("{\"type\":\"choice\",\"instructions\":${std.json.encode(ask)},\"criteria\":{")
-        let first = true
-        for option in options_of<E>() {
-            if !first { out.push(",") }
-            first = false
-            // The API reads an option without a description by its name alone.
-            let about = if option.about.is_empty() { "null" } else { std.json.encode(option.about) }
-            out.push("${std.json.encode(option.name)}:$about")
-        }
-        out.push("}}")
-    }
+    fn write_question(mut out: str, ask: str) { out.push(choice_json(ask, options_of<E>())) }
 }
 
 impl<L: Options> Question for Score<L> {
     fn write_question(mut out: str, ask: str) {
-        out.push("{\"type\":\"score\",\"instructions\":${std.json.encode(ask)},\"criteria\":[")
-        let first = true
-        for level in options_of<L>() {
-            if !first { out.push(",") }
-            first = false
-            out.push(std.json.encode(if level.about.is_empty() { level.name } else { level.about }))
-        }
-        out.push("]}")
+        let levels: Vec<str> = []
+        for level in options_of<L>() { levels.push(if level.about.is_empty() { level.name.clone() } else { level.about.clone() }) }
+        out.push(score_json(ask, levels))
     }
 }
+
+priv fn choice_json(ask: str, options: Vec<Described>) -> str {
+    let all: Vec<str> = []
+    for option in options {
+        // The API reads an option without a description by its name alone.
+        let about = if option.about.is_empty() { "null" } else { std.json.encode(option.about) }
+        all.push("${std.json.encode(option.name)}:$about")
+    }
+    "{\"type\":\"choice\",\"instructions\":${std.json.encode(ask)},\"criteria\":{${std.text.join(all, ",")}}}"
+}
+
+priv fn score_json(ask: str, levels: Vec<str>) -> str {
+    "{\"type\":\"score\",\"instructions\":${std.json.encode(ask)},\"criteria\":${std.json.encode(levels)}}"
+}
+
+// What the API takes, docs/wire.md section 6.
+priv const MOST_OPTIONS: u64 = 255
+priv const MOST_LEVELS: u64 = 10

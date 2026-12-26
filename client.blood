@@ -178,10 +178,12 @@ priv fn dice() -> u8 needs { std.sys.Random } {
 }
 
 /// The body of a request, as JSON text.
-pub fn request_body<T: Rubric>(model: str, state: State) -> str {
+pub fn request_body<T: Rubric>(model: str, state: State) -> str { body_of(model, state, questions_of<T>()) }
+
+priv fn body_of(model: str, state: State, questions: str) -> str {
     let about = match state { .Text { text } => std.json.encode(text), .Json { json } => json.clone() }
     // In this order, a recording has the same name as in the Rust client.
-    "{\"state\":$about,\"model\":${std.json.encode(model)},\"questions\":${questions_of<T>()}}"
+    "{\"state\":$about,\"model\":${std.json.encode(model)},\"questions\":$questions}"
 }
 
 @derive(std.Json)
