@@ -26,7 +26,7 @@ let reply = hlaut.Jev.from_env()?.ask<Triage>(.Text { text: "I was charged twice
 if reply.answers.urgent.is_yes(0.8) && reply.answers.team.value == Team.Billing { .. }
 ```
 
-[`examples/triage.blood`](examples/triage.blood) is a whole program.
+[`examples/triage.blood`](examples/triage.blood) is a whole program. [`examples/battery.blood`](examples/battery.blood) asks about JSON: is this plan for a battery fit for the market?
 
 > **Early.** The tests run against a fake server; it hasn't been used with the real API yet.
 > Blood is pre-alpha, and **its TLS is unaudited**. Your API key travels over it, so use one you can afford to lose.
@@ -93,6 +93,6 @@ Package {
 
 ## Work on it
 
-`just ci` checks and tests, also that bad rubrics are refused. `just e2e` runs the example against a fake server on your machine. `just example "some text"` asks the real API and needs `TYPESAFE_API_KEY`. The plan is in [PLAN.md](PLAN.md).
+`just ci` checks and tests, also that bad rubrics are refused. `just e2e` runs the examples against a fake server on your machine. `just example "some text"` and `just battery` ask the real API and need `TYPESAFE_API_KEY`. The plan is in [PLAN.md](PLAN.md).
 
 *Hlaut* is Old Norse for the blood of a sacrifice, which was sprinkled with twigs and may have been read for omens.

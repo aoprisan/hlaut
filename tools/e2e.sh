@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds the example and runs it against fake_jev.py: once answered, once refused, and
-# once refused at first and answered on the retry. Then sorts 64 messages at once,
+# Builds the examples and runs them against fake_jev.py: once answered, once refused, and
+# once refused at first and answered on the retry. Then reviews a battery plan, and sorts 64 messages at once,
 # of which the first three have to be asked again.
 set -eu
 cd "$(dirname "$0")/.."
@@ -13,6 +13,7 @@ python3 tools/fake_jev.py 8095 529 1 & pids="$pids $!"
 python3 tools/fake_jev.py 8094 529 3 0.2 & pids="$pids $!"
 blood build triage.main -o "$tmp/example"
 blood build many.main -o "$tmp/many"
+blood build battery.main -o "$tmp/battery"
 sleep 1
 export NO_PROXY=127.0.0.1 TYPESAFE_API_KEY=test
 TYPESAFE_BASE_URL=http://127.0.0.1:8097 "$tmp/example" > "$tmp/out"
@@ -22,6 +23,10 @@ if TYPESAFE_BASE_URL=http://127.0.0.1:8096 "$tmp/example" 2> "$tmp/err"; then ec
 grep -q 'status: .*429' "$tmp/err"
 TYPESAFE_BASE_URL=http://127.0.0.1:8095 "$tmp/example" > "$tmp/out"
 grep -q 'send to billing' "$tmp/out"
+TYPESAFE_BASE_URL=http://127.0.0.1:8097 "$tmp/battery" > "$tmp/out"
+cat "$tmp/out"
+grep -q 'plausible: 1.5 of 3' "$tmp/out"
+grep -q 'main issue: Issue.Nothing' "$tmp/out"
 seq 64 > "$tmp/messages"
 TYPESAFE_BASE_URL=http://127.0.0.1:8094 "$tmp/many" "$tmp/messages" > "$tmp/out" 2> "$tmp/err"
 cat "$tmp/err"

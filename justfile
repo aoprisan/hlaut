@@ -36,3 +36,7 @@ example *args:
 # A file with one message per line, many at once; needs TYPESAFE_API_KEY and costs a little for each line
 many *args:
     blood run many.main -- "$@"
+
+# Reviews a battery's dispatch plan; needs TYPESAFE_API_KEY and costs a little
+battery:
+    blood run battery.main
