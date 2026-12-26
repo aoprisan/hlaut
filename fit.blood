@@ -1,0 +1,86 @@
+/// Whether an answer fits the questions. Every reply goes through here, and so does every recording. Pure.
+namespace hlaut
+
+/// What a reply says besides the answers.
+priv struct Whole { model: str, usage: Usage }
+
+/// Refuses a body that isn't one whole JSON object with an answer to every question, each of the right kind,
+/// with an option that was there and numbers in their range. `questions` is the object that was sent.
+/// The errors name questions, but never quote an answer.
+priv fn check_reply(questions: str, body: str) -> Whole fails { Error } {
+    try {
+        let whole = std.json.Cursor.new(std.bytes.of_str(body))
+        if whole.raw()?.len != body.trim().len() { fail Error.Unexpected { why: "there is something after the answer" } }
+        let from = whole.field("answers")?
+        let all = std.json.Cursor.new(std.bytes.of_str(questions))
+        while all.next_field()? is .Some(field) {
+            let name = key_of(field)?
+            let .Some(answer) = from.opt_field(name)? else { fail Error.Unexpected { why: "there is no answer to `$name`" } }
+            let problem = try { misfit(field.value, answer)? } catch { std.json.Bad { .. } => "doesn't have the shape it should" }
+            if !problem.is_empty() { fail Error.Unexpected { why: "the answer to `$name` $problem" } }
+        }
+        Whole { model: whole.field("model")?.as_str()?, usage: usage_of(whole)? }
+    } catch {
+        std.json.Bad { .. } => fail Error.Unexpected { why: "the answer doesn't have the shape it should" },
+        _ => ?,
+    }
+}
+
+/// Empty if the answer fits. A kind of question we don't know can have any answer of the same kind.
+priv fn misfit(question: std.json.Cursor, answer: std.json.Cursor) -> str fails { std.json.Bad } {
+    let kind = question.field("type")?.as_str()?
+    if answer.str_or("type", "")? != kind { return "is not a `$kind`" }
+    match kind {
+        "noul" => if !in_range(answer.field("noul")?, 1.0)? { return OUTSIDE },
+        "choice" => {
+            if question.field("criteria")?.get_field(answer.field("choice")?.as_str()?)? is .None { return "is not one of its options" }
+            if !sure(answer)? { return OUTSIDE }
+        },
+        "score" => {
+            let levels = question.field("criteria")?
+            let count: f64 = 0.0
+            while levels.next_elem()? is .Some(_) { count += 1.0 }
+            if !in_range(answer.field("score")?, count - 1.0)? || !sure(answer)? { return OUTSIDE }
+        },
+        "box" => {
+            let place = answer.field("box")?
+            for edge in ["top", "bottom", "left", "right"] { if !in_range(place.field(edge)?, 1.0)? { return OUTSIDE } }
+            if answer.opt_field("confidence")? is .Some(confidence) && !in_range(confidence, 1.0)? { return OUTSIDE }
+        },
+        _ => (),
+    }
+    ""
+}
+
+priv const OUTSIDE: str = "has a number outside its range"
+
+/// The numbers that a `Choice` and a `Score` have in common.
+priv fn sure(answer: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if !in_range(answer.field("confidence")?, 1.0)? { return false }
+    let shares = answer.field("probabilities")?
+    while shares.next_field()? is .Some(share) { if !in_range(share.value, 1.0)? { return false } }
+    true
+}
+
+/// From 0 to `most`, with a little room for rounding on the way here.
+priv fn in_range(value: std.json.Cursor, most: f64) -> bool fails { std.json.Bad } {
+    let n = value.as_f64()?
+    n >= -0.001 && n <= most + 0.001
+}
+
+/// It is not worth losing an answer over: what isn't a count is left out.
+priv fn usage_of(whole: std.json.Cursor) -> Usage fails { std.json.Bad } {
+    let .Some(usage) = whole.opt_field("usage")? else { return Usage {} }
+    if usage.kind()? != .Object { return Usage {} }
+    Usage { input_tokens: count_of(usage.get_field("input_tokens")?), output_tokens: count_of(usage.get_field("output_tokens")?) }
+}
+
+priv fn count_of(value: Option<std.json.Cursor>) -> Option<u64> {
+    let .Some(found) = value else { return .None }
+    try { .Some(found.as_u64()?) } catch { std.json.Bad { .. } => .None }
+}
+
+/// The name of a field, with its escapes read.
+priv fn key_of(field: std.json.Field) -> str fails { std.json.Bad } {
+    std.json.decode<str>("\"${std.text.from_utf8_lossy(field.key_raw)}\"")?
+}

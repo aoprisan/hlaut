@@ -1,0 +1,63 @@
+namespace hlaut
+
+// A server, a proxy or a cut line can send anything. An error is fine, a trap is not.
+
+/// The same damage every time: bytes changed, cut out, doubled, or replaced by what breaks parsers.
+@derive(Copy)
+priv struct Damager { seed: u64 }
+
+priv fn Damager.pick(mut d: Damager, below: u64) -> u64 {
+    d.seed = std.u64.wrapping_add(std.u64.wrapping_mul(d.seed, 6_364_136_223_846_793_005), 1_442_695_040_888_963_407)
+    (d.seed >> 33) % below
+}
+
+priv fn Damager.damage(mut d: Damager, text: str) -> Vec<u8> {
+    let bytes = std.bytes.of_str(text)
+    for _ in 0..d.pick(3) + 1 {
+        if bytes.is_empty() { return bytes }
+        let at = d.pick(bytes.len())
+        let end = std.num.min(at + d.pick(12), bytes.len())
+        let middle: Vec<u8> = match d.pick(5) {
+            0 => [],
+            1 => [d.pick(256).to_u8()],
+            2 => {
+                let twice = bytes[at..end].to_vec()
+                twice.append_copy(bytes[at..end].to_vec())
+                twice
+            },
+            3 => std.bytes.of_str(["null", "-1", "1e999", "18446744073709551616", "[[[[", "{}", "\"\\ud800\"", "\"", "\n\n", "NaN"][d.pick(10)]),
+            _ => return bytes[0..at].to_vec(),
+        }
+        let out = bytes[0..at].to_vec()
+        out.append_copy(middle)
+        out.append_copy(bytes[end..bytes.len()].to_vec())
+        bytes = out
+    }
+    bytes
+}
+
+test "no damaged answer makes a parser trap" {
+    let d = Damager { seed: 1 }
+    let (good, form): (u64, Form) = (0, triage_form())
+    for _ in 0..4_000 {
+        let body = std.text.from_utf8_lossy(d.damage(REPLY))
+        if (try read_reply<Triage>(body, .None)).is_ok() { good += 1 }
+        let _ = try form.read(body, .None)
+        let _ = error_message(422, std.text.from_utf8_lossy(d.damage(r#"{"detail":[{"loc":["body","questions",0],"msg":"Field required"}],"error":{"message":"ă"}}"#)))
+    }
+    // Some damage does no harm, so the rest of the way was tested too.
+    assert good > 100
+}
+
+test "no damaged form makes a parser trap" {
+    let d = Damager { seed: 2 }
+    let whole = triage_form().to_json()
+    let good: u64 = 0
+    for _ in 0..4_000 {
+        if (try Form.from_json(std.text.from_utf8_lossy(d.damage(whole)))) is .Ok(form) {
+            good += 1
+            let _ = needs_eyes(.Text { text: "" }, form.to_json())
+        }
+    }
+    assert good > 100
+}

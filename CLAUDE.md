@@ -27,6 +27,8 @@ A client for Jev, TypeSafe's System One model, in Blood. A struct is the set of 
 - `image.blood`: `Image` and `Region`, experimental and never tried with the real API.
 - `record.blood`: the layers `Record` and `Replay` over `http.Client`, and where a recording is kept.
 - `form.blood`: `Form` and `Answer`, for questions known only at run time. Pure but for `Jev.ask_form`.
+- `fit.blood`: `check_reply`. Every answer goes through it: rubrics, forms and recordings. Pure.
+- `damage_tests.blood`: thousands of damaged answers. An error is fine, a trap is not.
 - `span.blood`: arithmetic with `std.time.Duration`, and the only raw nanoseconds.
 - `error.blood`: `Error`, and the message in an error body.
 - `tools/refusals.sh`: rubrics that must not compile, and the message for each. A new refusal gets a case there.
@@ -37,7 +39,7 @@ A client for Jev, TypeSafe's System One model, in Blood. A struct is the set of 
 - The doc comment of a field is the question the model reads. A field without one is refused at compile time.
 - What can be refused at compile time is not left for the server to refuse.
 - Names on the wire come from `@std.Json(rename: ..)` alone, so question and answer can't disagree.
-- Unknown fields and extra answers are ignored. A missing answer, or an option the enum doesn't have, is `Error.Unexpected`.
+- Unknown fields and extra answers are ignored. A missing answer, an option the enum doesn't have, or a number outside its range, is `Error.Unexpected`.
 - An answer is a probability. The package never turns one into a decision by itself: the caller names the threshold.
 - Behaviour (retries, defaults, error messages) follows `docs/wire.md` section 10, as the Rust, Scala and Zig clients do.
 - Never put the key, the state or the instructions in an error or a log.
@@ -58,5 +60,6 @@ A client for Jev, TypeSafe's System One model, in Blood. A struct is the set of 
 - A package fetched from Git has to be granted every capability in its `needs`, called or not. `from_env` needs `.Env`, and `blood check` in this workspace does not show it when that is missing.
 - A derive sees the type argument of a field: `std.meta.instance_item(s, f.ty, "hlaut.Choice")`, then `def_info` for its variants, also across packages (ADR 0002).
 - A struct with a type parameter can't derive `Rubric`: `Choice<T>` needs `T: Options`, and a derive has no place to say so ("no impl of the required trait for `T`").
+- An empty `if` or `try` that gives an `Option` needs its type on the `let`: "`.None` has no expected type here".
 - `blood lint` without names also reports on the `http` package. `just lint` names our files.
 

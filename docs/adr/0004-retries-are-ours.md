@@ -8,6 +8,7 @@
 
 - Our own loop in `client.blood`. `Retry.wait` does the arithmetic: error, retries so far, time spent and a random byte in, wait or "give up" out. It has no clock and no random source, so it is tested with plain values, and the loop with `std.sys.Clock.Test`.
 - The budget of 30 s is for the whole call. The reference clients only skip a wait that would reach it; we also cut the last try short, so that a call is over when it says.
+- A last try with less than a second for its answer isn't made. The error before it says more than "timed out".
 - If the server asks for a longer wait than there is budget, the error is reported at once, with the wait in `wait`.
 - `retry-after` as a date is compared with the `date` of the same answer. Our own clock can be wrong.
 - What can't come out differently isn't retried: a bad URL is `Setup`, an answer we can't read is `Unexpected`, and `Cancelled` is new.

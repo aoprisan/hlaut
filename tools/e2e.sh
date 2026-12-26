@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds the examples and runs them against fake_jev.py: once answered, once refused, and
 # once refused at first and answered on the retry. Then reviews a battery plan, looks at a picture, and sorts 64 messages at once,
-# of which the first three have to be asked again.
+# of which the first three have to be asked again. Last, it lists the models.
 set -eu
 cd "$(dirname "$0")/.."
 tmp=$(mktemp -d)
@@ -14,6 +14,7 @@ python3 tools/fake_jev.py 8094 529 3 0.2 & pids="$pids $!"
 blood build triage.main -o "$tmp/example"
 blood build many.main -o "$tmp/many"
 blood build battery.main -o "$tmp/battery"
+blood build models.main -o "$tmp/models"
 blood build photo.main -o "$tmp/photo"
 sleep 1
 export NO_PROXY=127.0.0.1 TYPESAFE_API_KEY=test
@@ -42,4 +43,5 @@ cat "$tmp/err"
 # 200 ms for each answer: one after the other they would take 13 s, and 16 at a time about 1.5 s.
 ms=$(sed 's/.* in \([0-9]*\) ms.*/\1/' "$tmp/err")
 if [ "$ms" -gt 6000 ]; then echo "the messages went one after the other"; exit 1; fi
+TYPESAFE_BASE_URL=http://127.0.0.1:8097 "$tmp/models" | grep -q 'fake: A stand-in'
 echo "e2e: ok"

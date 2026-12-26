@@ -51,6 +51,7 @@ pub fn derive_rubric(s: std.meta.Schema) -> std.meta.DerivePlan {
         let before = "{"
         for f in fields {
             check_attrs(f.attrs, f.name)?
+            if !(f.default is .Required) { fail refuse(f.name, "a question can't have a default value: a missing answer would look like a real one") }
             check_count(s, f)?
             let ask = f.doc.trim()
             if ask.is_empty() { fail refuse(f.name, "write the question as a doc comment above the field") }

@@ -386,7 +386,7 @@ Runware and Cloudflare AI Gateway are not mentioned in [docs]. [rs] and [scala] 
 Cloudflare-style setup: a base URL with its own path prefix plus an extra
 `cf-aig-authorization` header, which only needs `base_url` and `extra_headers`.
 
-The Rust client and this one can keep answers in files: `<sha256 of the request body>.json`, with the body of the answer. For equal names the bodies must be equal, byte for byte: `{"state":..,"model":..,"questions":..}` and then `assets`, without spaces.
+The Rust client and this one can keep answers in files: `<sha256 of the request body>.json`, with the body of the answer. The Rust client sorts the keys of a state in JSON and this one doesn't. For equal names the bodies must be equal, byte for byte: `{"state":..,"model":..,"questions":..}` and then `assets`, without spaces.
 
 ## 10. Reference client behaviour
 

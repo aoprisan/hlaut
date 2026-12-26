@@ -39,9 +39,13 @@ if reply.answers.urgent.is_yes(0.8) && reply.answers.team.value == Team.Billing 
 | `hlaut.Choice<E>` | one of the variants of `E` | `value`, `confidence`, `probabilities` |
 | `hlaut.Score<L>` | a scale; the variants of `L` are its levels, lowest first | `value` from 0, `confidence`, `probabilities` |
 
+A missing answer, an option you didn't offer or a number outside its range is an error, never a value.
+
 Errors that can pass are tried again: twice, after about 0.5 s and 1 s or when the server says, and all within 30 s. `jev.retry` and `jev.timeout` change that: `jev.timeout = std.time.seconds(5)`.
 
-`jev.ask_all<Triage>(states, 16)` asks about many states, 16 at a time, and gives a result for each in their order. Provide `http.Client.Live` for it: `http.ClientFetch` sends one after the other. [`examples/many.blood`](examples/many.blood) sorts a file this way.
+`jev.models()` lists the models. `jev.headers` takes the headers that a gateway wants, and `jev.long_context = true` makes room for 262k tokens instead of 64k, which TypeSafe calls experimental.
+
+`jev.ask_all<Triage>(states, 16)` asks about many states, 16 at a time, and gives a result for each in their order. `ask_form_all` does the same for a `Form`. Provide `http.Client.Live` for it: `http.ClientFetch` sends one after the other. [`examples/many.blood`](examples/many.blood) sorts a file this way.
 
 Questions from a file, or written by your users, go in a `Form`. It checks at run time what the compiler checks for a struct:
 
@@ -67,7 +71,7 @@ provide { http.Client.Live, hlaut.Record("answers") } { .. }  // asks, and keeps
 provide { hlaut.Replay("answers") } { .. }                    // never touches the network
 ```
 
-The files never hold your key or the state. They have the same names as those of [the Rust client](https://github.com/aoprisan/typesafe-ai-rust-sdk), which can read them.
+The files never hold your key or the state, and only answers from Jev that fit their questions are kept. A text has the same file name in [the Rust client](https://github.com/aoprisan/typesafe-ai-rust-sdk). JSON has it only if you write it without spaces and with its keys in alphabetical order, since that client sorts them and this one sends what you wrote.
 
 A doc comment is part of the program here: change it, and you ask a different question.
 
@@ -93,6 +97,10 @@ Package {
 
 ## Work on it
 
-In a new clone, run `just setup` first. `just ci` checks and tests, also that bad rubrics are refused. `just e2e` runs the examples against a fake server on your machine. `just example "some text"`, `just battery` and `just photo picture.jpg` ask the real API and need `TYPESAFE_API_KEY`. GitHub runs `just ci`, `just lint` and `just e2e` on every push. The plan is in [PLAN.md](PLAN.md).
+In a new clone, run `just setup` first. `just ci` checks and tests, also that bad rubrics are refused. `just e2e` runs the examples against a fake server on your machine. `just models`, `just example "some text"`, `just battery` and `just photo picture.jpg` ask the real API and need `TYPESAFE_API_KEY`. GitHub runs `just ci`, `just lint` and `just e2e` on every push. The plan is in [PLAN.md](PLAN.md).
 
 *Hlaut* is Old Norse for the blood of a sacrifice, which was sprinkled with twigs and may have been read for omens.
+
+## Licence
+
+[MIT](LICENSE)

@@ -30,7 +30,7 @@ pub fn Form.from_json(json: str) -> Form fails { Error } {
     try {
         let all = std.json.Cursor.new(std.bytes.of_str(json))
         if all.raw()?.len != json.trim().len() { fail Error.Setup { why: "there is something after the questions" } }
-        while all.next_field()? is .Some(field) { form.questions.push((std.json.decode<str>("\"${std.text.from_utf8_lossy(field.key_raw)}\"")?, raw_text(field.value)?)) }
+        while all.next_field()? is .Some(field) { form.questions.push((key_of(field)?, raw_text(field.value)?)) }
     } catch {
         std.json.Bad { .. } => fail .Setup { why: "the questions are not a JSON object" },
         _ => ?,
@@ -78,35 +78,38 @@ pub fn Jev.ask_form(jev: Jev, form: Form, state: State) -> Reply<Map<str, Answer
     form.read(sent.body, sent.request_id)?
 }
 
-/// Reads the body of a successful response.
-pub fn Form.read(form: Form, body: str, request_id: Option<str>) -> Reply<Map<str, Answer>> fails { Error } {
-    try {
-        let whole = std.json.Cursor.new(std.bytes.of_str(body))
-        let from = whole.field("answers")?
-        let answers: Map<str, Answer> = Map.new()
-        for (name, question) in form.questions {
-            let .Some(answer) = from.opt_field(name)? else { fail .Unexpected { why: "there is no answer to `$name`" } }
-            answers.insert(name.clone(), answer_at(name, std.json.Cursor.new(std.bytes.of_str(question)), answer)?)
-        }
-        Reply { answers, model: whole.field("model")?.as_str()?, usage: match whole.opt_field("usage")? { .Some(usage) => usage.decode<Usage>()?, .None => Usage {} }, request_id: request_id.clone() }
-    } catch {
-        std.json.Bad { .. } => fail .Unexpected { why: "the answer doesn't have the shape it should" },
-        _ => ?,
+/// `ask_all` with a form. A form that isn't fit to be sent is the error of every state.
+pub fn Jev.ask_form_all(jev: Jev, form: Form, states: Vec<State>, at_once: u64) -> Vec<Result<Reply<Map<str, Answer>>, Error>> needs { http.Client, std.sys.Clock, std.sys.Random } {
+    let replies: Vec<Result<Reply<Map<str, Answer>>, Error>> = []
+    if (try form.check()) is .Err(error) {
+        for _ in states { replies.push(.Err(error.clone())) }
+        return replies
     }
+    for sent in send_all(jev, messages_of(jev, states, form.to_json()), at_once) {
+        replies.push(match sent {
+            .Ok(got) => try form.read(got.body, got.request_id),
+            .Err(error) => .Err(error.clone()),
+        })
+    }
+    replies
 }
 
-priv fn answer_at(name: str, question: std.json.Cursor, answer: std.json.Cursor) -> Answer fails { Error, std.json.Bad } {
-    let kind = question.field("type")?.as_str()?
-    if answer.str_or("type", "")? != kind { fail .Unexpected { why: "the answer to `$name` is not a `$kind`" } }
-    match kind {
+/// Reads the body of a successful response.
+pub fn Form.read(form: Form, body: str, request_id: Option<str>) -> Reply<Map<str, Answer>> fails { Error } {
+    let whole = checked(form.to_json(), body, request_id)?
+    let answers = try {
+        let from = std.json.Cursor.new(std.bytes.of_str(body)).field("answers")?
+        let all: Map<str, Answer> = Map.new()
+        for (name, _) in form.questions { all.insert(name.clone(), answer_at(from.field(name)?)?) }
+        all
+    } catch { std.json.Bad { .. } => fail .Unexpected { why: "the answer doesn't have the shape it should", request_id: request_id.clone() } }
+    Reply { answers, model: whole.model, usage: whole.usage, request_id: request_id.clone() }
+}
+
+priv fn answer_at(answer: std.json.Cursor) -> Answer fails { std.json.Bad } {
+    match answer.field("type")?.as_str()? {
         "noul" => .Yes { answer: answer.decode<Yes>()? },
-        "choice" => {
-            let chosen = answer.decode<Choice<str>>()?
-            if question.field("criteria")?.get_field(chosen.value)? is .None {
-                fail .Unexpected { why: "the answer to `$name` is not one of its options" }
-            }
-            .Choice { answer: chosen }
-        },
+        "choice" => .Choice { answer: answer.decode<Choice<str>>()? },
         "score" => .Score { answer: answer.decode<Score<str>>()? },
         "box" => .Region { answer: answer.decode<Region>()? },
         _ => .Other { json: raw_text(answer)? },
@@ -136,7 +139,11 @@ priv fn problem_of(json: str) -> str fails { std.json.Bad } {
             let .Some(options) = question.opt_field("criteria")? else { return "it has no `criteria`" }
             if options.kind()? != .Object { return "its `criteria` are not an object" }
             let count: u64 = 0
-            while options.next_field()? is .Some(_) { count += 1 }
+            let names: Set<str> = Set.new()
+            while options.next_field()? is .Some(option) {
+                count += 1
+                if !names.insert(key_of(option)?) { return "it has two options of one name" }
+            }
             if count == 0 || count > MOST_OPTIONS { return "it has $count options, but the API takes 1 to $MOST_OPTIONS" }
         },
         "score" => {

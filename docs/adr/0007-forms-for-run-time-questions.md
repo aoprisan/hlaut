@@ -12,4 +12,4 @@
 - An answer that is missing, of another kind or outside the options is `Unexpected`, as for a rubric.
 - Kinds that we don't know are sent and come back as JSON.
 
-**Consequences.** `ask_form` has no version for many states yet. Both use `send`, so it would be short to add if somebody needs it.
+**Consequences.** `ask_form` and `ask_form_all` share the code of `ask` and `ask_all`, down to the check of the answers.
