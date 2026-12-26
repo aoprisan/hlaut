@@ -28,7 +28,7 @@ if reply.answers.urgent.is_yes(0.8) && reply.answers.team.value == Team.Billing 
 
 [`examples/triage.blood`](examples/triage.blood) is a whole program. [`examples/battery.blood`](examples/battery.blood) asks about JSON: is this plan for a battery fit for the market?
 
-> **Early.** The tests run against a fake server; it hasn't been used with the real API yet.
+> **Early.** The tests run against a fake server. With the real API, `just models`, `just example` and `just battery` have worked once each. Images, forms and many questions at once haven't been tried there.
 > Blood is pre-alpha, and **its TLS is unaudited**. Your API key travels over it, so use one you can afford to lose.
 >
 > Unofficial. Not affiliated with TypeSafe AI.
