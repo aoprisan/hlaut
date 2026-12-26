@@ -40,3 +40,7 @@ many *args:
 # Reviews a battery's dispatch plan; needs TYPESAFE_API_KEY and costs a little
 battery:
     blood run battery.main
+
+# What is in a picture and where; experimental, needs TYPESAFE_API_KEY and costs a little
+photo *args:
+    blood run photo.main -- "$@"

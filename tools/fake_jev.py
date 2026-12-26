@@ -6,7 +6,7 @@ python3 tools/fake_jev.py [PORT] [STATUS] [TIMES] [DELAY]
 STATUS other than 200 answers with that error, the first TIMES requests or else always.
 Every answer takes DELAY seconds, however many come at once.
 """
-import json, sys, time
+import base64, json, sys, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8099
@@ -20,6 +20,8 @@ def answer(q):
     if q["type"] == "noul":
         assert q["instructions"]
         return {"type": "noul", "noul": 0.93}
+    if q["type"] == "box":
+        return {"type": "box", "box": {"top": 0.2, "bottom": 0.66, "left": 0.19, "right": 0.68}, "confidence": None}
     names = list(q["criteria"]) if q["type"] == "choice" else [str(i) for i in range(len(q["criteria"]))]
     assert names
     share = {n: round(1 / len(names), 3) for n in names}
@@ -41,6 +43,12 @@ class Fake(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         assert self.path == "/v1/systemone", self.path
         assert self.headers["Authorization"].startswith("Bearer ")
+        assets = body.pop("assets", {})
+        for asset in assets.values():
+            assert asset["type"] == "image" and asset["format"] in ("png", "jpeg"), asset
+            assert base64.b64decode(asset["data_base64"], validate=True)
+        if assets or any(q["type"] == "box" for q in body["questions"].values()):
+            assert self.headers["TypeSafe-Danger-Zone-Images"] == "true"
         assert set(body) == {"model", "state", "questions"}
         out = {"model": "fake", "answers": {k: answer(q) for k, q in body["questions"].items()}, "usage": {"input_tokens": 1, "output_tokens": 1}}
         if status != 200:
