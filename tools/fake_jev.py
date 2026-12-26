@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
 """A stand-in for api.typesafe.ai on this machine: checks the request, answers with made-up numbers.
 
-python3 tools/fake_jev.py [PORT] [STATUS]    STATUS other than 200 answers with that error.
+python3 tools/fake_jev.py [PORT] [STATUS] [TIMES] [DELAY]
+
+STATUS other than 200 answers with that error, the first TIMES requests or else always.
+Every answer takes DELAY seconds, however many come at once.
 """
-import json, sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import json, sys, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 PORT = int(sys.argv[1]) if len(sys.argv) > 1 else 8099
 STATUS = int(sys.argv[2]) if len(sys.argv) > 2 else 200
+TIMES = int(sys.argv[3]) if len(sys.argv) > 3 else None
+DELAY = float(sys.argv[4]) if len(sys.argv) > 4 else 0
+seen = 0
 
 
 def answer(q):
@@ -23,21 +29,29 @@ def answer(q):
 
 
 class Fake(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    # Otherwise the last piece of each answer waits for the client's acknowledgement, 40 ms.
+    disable_nagle_algorithm = True
+
     def do_POST(self):
+        global seen
+        seen += 1
+        status = STATUS if TIMES is None or seen <= TIMES else 200
+        time.sleep(DELAY)
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         assert self.path == "/v1/systemone", self.path
         assert self.headers["Authorization"].startswith("Bearer ")
         assert set(body) == {"model", "state", "questions"}
         out = {"model": "fake", "answers": {k: answer(q) for k, q in body["questions"].items()}, "usage": {"input_tokens": 1, "output_tokens": 1}}
-        if STATUS != 200:
+        if status != 200:
             out = {"detail": "made-up error"}
         data = json.dumps(out).encode()
-        self.send_response(STATUS)
+        self.send_response(status)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("x-typesafe-request-id", "fake-1")
-        if STATUS == 429:
-            self.send_header("retry-after", "2")
+        if status == 429:
+            self.send_header("retry-after", "1")
         self.end_headers()
         self.wfile.write(data)
 
@@ -45,4 +59,4 @@ class Fake(BaseHTTPRequestHandler):
         pass
 
 
-HTTPServer(("127.0.0.1", PORT), Fake).serve_forever()
+ThreadingHTTPServer(("127.0.0.1", PORT), Fake).serve_forever()

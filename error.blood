@@ -4,13 +4,15 @@ namespace hlaut
 /// Never holds the key or the state.
 @derive(Eq, Show)
 pub enum Error {
-    /// The request was not sent: no key, or a key or header with characters that aren't allowed.
+    /// The request was not sent.
     Setup { why: str }
     /// The server answered with an error status.
     Api { status: u16, message: str, request_id: Option<str>, wait_ms: Option<u64> }
     /// No answer arrived.
     Network { why: str }
     TimedOut
+    /// The task that was waiting for the answer was cancelled.
+    Cancelled
     /// The server answered, but not with what the rubric asked for.
     Unexpected { why: str }
 }
@@ -20,7 +22,7 @@ pub fn Error.is_temporary(error: Error) -> bool {
     match error {
         .Api { status, .. } => status == 408 || status == 429 || status >= 500,
         .Network { .. } | .TimedOut => true,
-        .Setup { .. } | .Unexpected { .. } => false,
+        .Setup { .. } | .Unexpected { .. } | .Cancelled => false,
     }
 }
 

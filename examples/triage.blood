@@ -52,7 +52,7 @@ pub fn main() -> u8 {
     }
 }
 
-fn sort(text: str) needs { http.Client, std.sys.Env, std.sys.Stdio } fails { hlaut.Error, std.sys.IoError } {
+fn sort(text: str) needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Random, std.sys.Stdio } fails { hlaut.Error, std.sys.IoError } {
     let reply = hlaut.Jev.from_env()?.ask<Triage>(.Text { text: text.clone() })?
     let team = match reply.answers.team.value {
         .Billing => "billing",

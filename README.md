@@ -28,7 +28,7 @@ if reply.answers.urgent.is_yes(0.8) && reply.answers.team.value == Team.Billing 
 
 [`examples/triage.blood`](examples/triage.blood) is a whole program.
 
-> **Early.** The tests run against a fake server; it hasn't been used with the real API yet, and it doesn't retry.
+> **Early.** The tests run against a fake server; it hasn't been used with the real API yet.
 > Blood is pre-alpha, and **its TLS is unaudited**. Your API key travels over it, so use one you can afford to lose.
 >
 > Unofficial. Not affiliated with TypeSafe AI.
@@ -38,6 +38,8 @@ if reply.answers.urgent.is_yes(0.8) && reply.answers.team.value == Team.Billing 
 | `hlaut.Yes` | yes or no (`noul` in the API) | `probability`, `is_yes(threshold)` |
 | `hlaut.Choice<E>` | one of the variants of `E` | `value`, `confidence`, `probabilities` |
 | `hlaut.Score<L>` | a scale; the variants of `L` are its levels, lowest first | `value` from 0, `confidence`, `probabilities` |
+
+Errors that can pass are tried again: twice, after about 0.5 s and 1 s or when the server says, and all within 30 s. `jev.retry` changes that.
 
 A doc comment is part of the program here: change it, and you ask a different question.
 

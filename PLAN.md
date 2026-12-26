@@ -1,11 +1,11 @@
 # Plan
 
-The seed has the derives, the encoding, the decoding and one request without retries. It has not been run against the real API.
+The seed has the derives, the encoding, the decoding and the requests. It has not been run against the real API.
 
 1. **Compile-time limits.** Done: ADR 0002 and 0003. A `Score` takes 1 to 10 levels, a `Choice` 1 to 255 options. Today `derive_options` refuses more than 255 for both, because it can't see which one the enum is for. Find out whether `derive_rubric` can count the variants of a field's type argument (`std.meta.ty_node`, `def_info`). If not, check at run time, before sending, and write an ADR. Put the refusals under test: `blood check` on a bad file must fail with the message we expect.
    Also decide whether `Yes` should take described outcomes (`criteria.true` / `criteria.false`), and how to write them.
 2. **Live check.** Ask first. Run `just example` with a key, once per question kind, and one request that must fail. Correct `docs/wire.md` if the API says otherwise.
-3. **Retries.** `docs/wire.md` section 10: 2 retries, 0.5 s to 5 s with 25% subtractive jitter, `retry-after-ms` then `retry-after`, 30 s in all, `X-TypeSafe-Retry-Count`. The arithmetic is a pure function of the attempt, the hint, the elapsed time and a random number. `http.execute_with_retry` doesn't retry POST by default and doesn't list 529, so check whether it can be used at all before writing our own. Test with `std.sys.Clock` simulated: no real waiting.
+3. **Retries.** Done: ADR 0004. `docs/wire.md` section 10: 2 retries, 0.5 s to 5 s with 25% subtractive jitter, `retry-after-ms` then `retry-after`, 30 s in all, `X-TypeSafe-Retry-Count`. The arithmetic is a pure function of the attempt, the hint, the elapsed time and a random number. `http.execute_with_retry` doesn't retry POST by default and doesn't list 529, so check whether it can be used at all before writing our own. Test with `std.sys.Clock` simulated: no real waiting.
 4. **Many at once.** `ask_all<T>(states)` over `http.Client.execute_all`, one `Result` per state, in order. Measure it on a local server.
 5. **Record and replay.** A layer over `http.Client` that saves responses to a file and plays them back, as the Rust and Scala clients do. Never save the key.
 6. **Questions known only at run time.** An untyped request and reply, for a rubric that comes from a file.
