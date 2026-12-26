@@ -32,3 +32,7 @@ e2e:
 # The example against the real API; needs TYPESAFE_API_KEY and costs a little
 example *args:
     blood run triage.main -- "$@"
+
+# A file with one message per line, many at once; needs TYPESAFE_API_KEY and costs a little for each line
+many *args:
+    blood run many.main -- "$@"

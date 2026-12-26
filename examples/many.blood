@@ -1,0 +1,62 @@
+/// Sorts a file of messages, one per line, 16 at a time. Needs TYPESAFE_API_KEY: `just many messages.txt`.
+namespace many
+
+@derive(std.Json, hlaut.Rubric, Copy, Eq, Show)
+struct Complaint {
+    /// The message is a complaint
+    complaint: hlaut.Yes
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.is_empty() {
+            std.sys.Stdio.eprintln("many: name a file with one message per line")
+            return 2
+        }
+        // Plain HTTP only to this machine, for tools/fake_jev.py.
+        let local = (std.sys.Env.var("TYPESAFE_BASE_URL") ?? "").starts_with("http://127.0.0.1:")
+        let config = http.ClientReactorConfig { allow_http: local, allow_private_ips: local }
+        provide { http.DnsLookup, std.tasks.PoolTasks, http.Client.Reactor(config) } {
+            try {
+                sort(args[0])?
+                0
+            } catch {
+                std.sys.IoError { path, kind } => {
+                    std.sys.Stdio.eprintln("many: $path: $kind")
+                    1
+                },
+                std.Malformed { .. } => {
+                    std.sys.Stdio.eprintln("many: the file isn't UTF-8")
+                    1
+                },
+                error => {
+                    std.sys.Stdio.eprintln("hlaut: $error")
+                    1
+                },
+            }
+        }
+    }
+}
+
+fn sort(path: str) needs { http.Client, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } fails { hlaut.Error, std.sys.IoError, std.Malformed } {
+    let jev = hlaut.Jev.from_env()?
+    let states: Vec<hlaut.State> = []
+    for line in std.sys.Fs.read_text(path)?.lines() {
+        if !line.trim().is_empty() { states.push(.Text { text: line.trim().clone() }) }
+    }
+    let start = std.sys.Clock.now()
+    let all = jev.ask_all<Complaint>(states, 16)
+    let ms = (std.sys.Clock.now() - start) / 1_000_000
+    let failed: u64 = 0
+    for i in 0..all.len() {
+        match all[i] {
+            .Ok(reply) => std.sys.Stdio.write_out("${i + 1}: ${if reply.answers.complaint.is_yes(0.8) { "complaint" } else { "other" }}\n")?,
+            .Err(error) => {
+                failed += 1
+                std.sys.Stdio.write_out("${i + 1}: $error\n")?
+            },
+        }
+    }
+    std.sys.Stdio.eprintln("(${all.len()} messages in $ms ms, $failed without an answer)")
+}

@@ -41,6 +41,8 @@ if reply.answers.urgent.is_yes(0.8) && reply.answers.team.value == Team.Billing 
 
 Errors that can pass are tried again: twice, after about 0.5 s and 1 s or when the server says, and all within 30 s. `jev.retry` changes that.
 
+`jev.ask_all<Triage>(states, 16)` asks about many states, 16 at a time, and gives a result for each in their order. Provide `http.Client.Live` for it: `http.ClientFetch` sends one after the other. [`examples/many.blood`](examples/many.blood) sorts a file this way.
+
 A doc comment is part of the program here: change it, and you ask a different question.
 
 ## Install

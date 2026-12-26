@@ -1,0 +1,61 @@
+namespace hlaut
+
+/// Answers by what the state says, and counts how often it was asked: "busy" is refused the first time.
+priv layer Desk: http.Client needs { http.Client, http.ClientStubCtrl } {
+    fn open(req: http.ClientRequest) -> http.OpenedResponse fails { http.ClientError } { http.Client.open(req)? }
+    fn execute_all(reqs: [http.ClientRequest], max_in_flight: u64) -> Vec<Result<http.ClientResponse, http.ClientError>> {
+        let all: Vec<Result<http.ClientResponse, http.ClientError>> = []
+        for req in reqs {
+            let text = if req.body is .Json { data } { data.clone() } else { "" }
+            let again = req.headers.contains("X-TypeSafe-Retry-Count")
+            let (status, body): (u16, str) = if text.contains("wrong") { (422, "no") }
+                else if text.contains("always") || (text.contains("busy") && !again) { (529, "") }
+                else if text.contains("odd") { (200, "{}") }
+                else { (200, YES.replace("0.9", if text.contains("one") { "0.1" } else { "0.2" })) }
+            http.ClientStubCtrl.set_default_reply(.Some(.Ok { status, body: std.bytes.of_str(body) }))
+            all.push(try http.Client.execute(req))
+        }
+        all
+    }
+    ..
+}
+
+priv fn about(texts: Vec<str>) -> Vec<State> {
+    let states: Vec<State> = []
+    for text in texts { states.push(.Text { text: text.clone() }) }
+    states
+}
+
+test "many states come back in their order, each with its own result" {
+    provide { http.Client.Stub(.empty()), std.sys.Clock.Test, Dice0, Desk } {
+        let all = Jev.new("k").ask_all<Damage>(about(["one", "busy", "wrong", "always", "odd", "two"]), 4)
+        assert all.len() == 6
+        assert all[0] is .Ok(reply) && reply.answers.damaged.probability == 0.1
+        assert all[1] is .Ok(reply) && reply.answers.damaged.probability == 0.2
+        assert all[2] is .Err(.Api { status: 422, .. })
+        assert all[3] is .Err(.Api { status: 529, .. })
+        assert all[4] is .Err(.Unexpected { .. })
+        assert all[5] is .Ok(_)
+        // All six, then the two busy ones, then the one that stays busy.
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 9
+        assert sent[8].headers.get("X-TypeSafe-Retry-Count") == .Some("2")
+        assert std.sys.Clock.Test.reading() / 1_000_000 == 1_500
+        // Two turns of four, and a single one for the last.
+        assert sent[0].timeout.total_ms == 20_000
+        assert sent[0].timeout.headers_ms == 10_000
+        assert sent[8].timeout.total_ms == 10_000
+    }
+}
+
+test "no states, no key and no `at_once` don't break it" {
+    provide { http.Client.Stub(.empty()), std.sys.Clock.Test, Dice0, Desk } {
+        assert Jev.new("k").ask_all<Damage>([], 4).is_empty()
+        assert Jev.new("k").ask_all<Damage>(about(["one"]), 0)[0].is_ok()
+        assert http.ClientStubCtrl.request_count() == 1
+        let all = Jev.new("").ask_all<Damage>(about(["one", "two"]), 4)
+        assert all.len() == 2
+        for result in all { assert result == .Err(.Setup { why: "the API key is empty" }) }
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}

@@ -59,6 +59,28 @@ pub fn Jev.ask<T: Rubric + std.Json>(jev: Jev, state: State) -> Reply<T> needs {
     read_reply<T>(sent.body, sent.request_id)?
 }
 
+/// `ask` for many states, with up to `at_once` requests at the same time (at most 64). The results are in
+/// the order of `states`, and one that failed doesn't stop the others.
+///
+/// What can pass is tried again in rounds: first every state once, then those that failed, after one wait
+/// for all. `retry.budget_ms` limits that wait and not the whole, which takes as long as there are states.
+/// Everything is in memory until the end, so hand in millions of states in parts.
+///
+/// The program has to provide `http.Client.Live` or `http.Client.Reactor`. With `http.ClientFetch` it works
+/// too, but one after the other.
+pub fn Jev.ask_all<T: Rubric + std.Json>(jev: Jev, states: Vec<State>, at_once: u64) -> Vec<Result<Reply<T>, Error>> needs { http.Client, std.sys.Clock, std.sys.Random } {
+    let bodies: Vec<str> = []
+    for state in states { bodies.push(request_body<T>(jev.model, state)) }
+    let replies: Vec<Result<Reply<T>, Error>> = []
+    for sent in send_all(jev, bodies, at_once) {
+        replies.push(match sent {
+            .Ok(got) => try read_reply<T>(got.body, got.request_id),
+            .Err(error) => .Err(error.clone()),
+        })
+    }
+    replies
+}
+
 /// What came back with a status that means success.
 priv struct Received { body: str, request_id: Option<str> }
 
@@ -81,6 +103,54 @@ priv fn send(jev: Jev, body: str) -> Received needs { http.Client, std.sys.Clock
         }
         retries += 1
     }
+}
+
+priv fn send_all(jev: Jev, bodies: Vec<str>, at_once: u64) -> Vec<Result<Received, Error>> needs { http.Client, std.sys.Clock, std.sys.Random } {
+    let at_once = std.num.clamp(at_once, 1, http.CLIENT_DEFAULT_BATCH_CONNS_PER_HOST)
+    let results: Vec<Result<Received, Error>> = []
+    let open: Vec<u64> = []
+    for i in 0..bodies.len() {
+        results.push(.Err(.Cancelled))
+        open.push(i)
+    }
+    let retries: u32 = 0
+    while !open.is_empty() {
+        let reqs: Vec<http.ClientRequest> = []
+        for i in open {
+            // `http` counts the whole time from the start of the round, also while a request waits for its turn.
+            let turns = (open.len() - 1) / at_once + 1
+            match try request(jev, bodies[i], std.u64.saturating_mul(jev.timeout_ms, turns), retries) {
+                .Ok(req) => {
+                    let timeout = req.timeout
+                    timeout.connect_ms = timeout.total_ms
+                    timeout.headers_ms = std.num.max(jev.timeout_ms, 1)
+                    timeout.idle_ms = timeout.headers_ms
+                    reqs.push(req.with_timeout(timeout))
+                },
+                // It is about the key or the address, so it is the same for all of them.
+                .Err(error) => {
+                    for j in open { results[j] = .Err(error.clone()) }
+                    return results
+                },
+            }
+        }
+        let roll = dice()
+        let longest: u64 = 0
+        let again: Vec<u64> = []
+        let answers = http.Client.execute_all(reqs, at_once)
+        for k in 0..open.len() {
+            let result = try received(answers[k].clone())
+            if result is .Err(error) && jev.retry.wait_ms(error, retries, 0, roll) is .Some(wait) {
+                longest = std.num.max(longest, wait)
+                again.push(open[k])
+            }
+            results[open[k]] = result
+        }
+        open = again
+        if !open.is_empty() { pause(longest) }
+        retries += 1
+    }
+    results
 }
 
 priv fn received(result: Result<http.ClientResponse, http.ClientError>) -> Received fails { Error } {
