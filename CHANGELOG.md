@@ -13,4 +13,4 @@ The first version, for Blood 0.0.23.
 - `Form`, `ask_form` and `ask_form_all` for questions that are known only at run time.
 - Experimental: images, and `Region` for where something is in one.
 
-Not tried with the real API yet.
+Tried with the real API: `just models`, `just example` and `just battery`, once each. Not tried there: images, forms, and many questions at once.
