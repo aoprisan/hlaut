@@ -2,7 +2,7 @@
 
 ## 0.1.0, 2026-12-26
 
-The first version, for Blood 0.0.22.
+The first version, for Blood 0.0.23.
 
 - A struct is the set of questions: `Yes`, `Choice<E>` and `Score<L>`. What the API would refuse, the compiler refuses.
 - `ask`, and `ask_all` for many states at once.

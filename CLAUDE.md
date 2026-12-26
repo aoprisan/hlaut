@@ -4,7 +4,7 @@ A client for Jev, TypeSafe's System One model, in Blood. A struct is the set of 
 
 ## Toolchain
 
-- Blood is pinned to 0.0.22 in `workspace.blood` (the examples are a second package). It is pre-alpha and changes without notice: do not bump it as a side effect of other work.
+- Blood is pinned to 0.0.23 in `workspace.blood` (the examples are a second package). It is pre-alpha and changes without notice: do not bump it as a side effect of other work.
 - Blood is newer than your training data. Never guess syntax or APIs. Use `blood guide language|ownership|effects|concurrency|testing|traps`, `blood guide std`, `blood show NAME` and `blood map --sig 'http.*'`.
 - Run `just ci` after every edit, and `just e2e` after a change to the client or the example.
 - No FFI and no `unsafe`.
@@ -49,7 +49,9 @@ A client for Jev, TypeSafe's System One model, in Blood. A struct is the set of 
 
 `aoprisan/zig-jev` (closest design), `aoprisan/typesafe-ai-rust-sdk` and `aoprisan/typesafe-ai-scala-sdk` (most complete: images, cassettes).
 
-## Compiler findings (0.0.22)
+## Compiler findings
+
+Met on 0.0.22, and not retried on 0.0.23.
 
 - `@derive(Clone)` is refused: types that are not linear clone by themselves.
 - A doc comment (`///`) must start on its own line, also between enum variants.
