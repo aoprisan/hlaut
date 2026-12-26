@@ -3,7 +3,8 @@
 Copied from `aoprisan/zig-jev` (`docs/wire.md`), without its last section. "v0.1" and "M2" below are zig-jev's.
 
 What `jev.zig` has to send and parse, checked against TypeSafe's own material.
-Read on 2026-12-15.
+Read on 2026-12-15. [docs], with the parts of [api] it shows, was read again on 2026-12-26: nothing
+has changed but the models. `wire_tests.blood` holds its examples.
 
 ## Sources
 
@@ -349,10 +350,11 @@ a full timestamp with offset (seen 2026-12-15), although the OpenAPI example sho
 The endpoint currently lists aliases only; versioned ids are accepted whether listed
 or not [docs].
 
-| Name | Kind | Points to (2026-12-15) |
+| Name | Kind | Points to (2026-12-26) |
 |------|------|------------------------|
 | `jev-latest` | alias, SDK default | `jev-1.14.0` |
-| `jev-preview` | alias | `jev-1.14.0` |
+| `jev-preview` | alias | `jev-1.16.0` |
+| `jev-1.16.0` | versioned | text, images, noul/choice/score/box; kept until 2028-12-16 at least |
 | `jev-1.14.0` | versioned | text, images, noul/choice/score/box |
 | `jev-1.13.0` | versioned | text, images, noul/choice/score |
 
@@ -368,6 +370,7 @@ Recorded so the request/response types leave room for them.
   first part, named `request`; each image is its own part and the asset is
   `{"type": "image", "part": "<part name>"}`. [rs] and [scala] send base64 only.
 - PNG or JPEG, 280 to 1568 pixels a side, 16 MiB per file.
+- A reference has 1 to 1024 bytes, not only spaces, and is also found inside longer words [docs].
 - Box answer example [api]:
   `{"type": "box", "box": {"top": 0.2, "bottom": 0.66, "left": 0.19, "right": 0.68}, "confidence": null}`.
 

@@ -12,6 +12,7 @@ priv fn check_reply(questions: str, body: str) -> Whole fails { Error } {
         let whole = std.json.Cursor.new(std.bytes.of_str(body))
         if whole.raw()?.len != body.trim().len() { fail Error.Unexpected { why: "there is something after the answer" } }
         let from = whole.field("answers")?
+        if has_twins(from)? { fail Error.Unexpected { why: "two answers have the same name" } }
         let all = std.json.Cursor.new(std.bytes.of_str(questions))
         while all.next_field()? is .Some(field) {
             let name = key_of(field)?
@@ -30,6 +31,7 @@ priv fn check_reply(questions: str, body: str) -> Whole fails { Error } {
 priv fn misfit(question: std.json.Cursor, answer: std.json.Cursor) -> str fails { std.json.Bad } {
     let kind = question.field("type")?.as_str()?
     if answer.str_or("type", "")? != kind { return "is not a `$kind`" }
+    if has_twins(answer)? { return "says something twice" }
     match kind {
         "noul" => if !in_range(answer.field("noul")?, 1.0)? { return OUTSIDE },
         "choice" => {
@@ -44,6 +46,7 @@ priv fn misfit(question: std.json.Cursor, answer: std.json.Cursor) -> str fails 
         },
         "box" => {
             let place = answer.field("box")?
+            if has_twins(place)? { return "says something twice" }
             for edge in ["top", "bottom", "left", "right"] { if !in_range(place.field(edge)?, 1.0)? { return OUTSIDE } }
             if answer.opt_field("confidence")? is .Some(confidence) && !in_range(confidence, 1.0)? { return OUTSIDE }
         },
@@ -66,6 +69,14 @@ priv fn sure(answer: std.json.Cursor) -> bool fails { std.json.Bad } {
 priv fn in_range(value: std.json.Cursor, most: f64) -> bool fails { std.json.Bad } {
     let n = value.as_f64()?
     n >= -0.001 && n <= most + 0.001
+}
+
+/// Whether two fields of an object have one name. `std.Json` refuses that, so `Record` must not keep it.
+priv fn has_twins(object: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let names: Set<str> = Set.new()
+    let fields = object
+    while fields.next_field()? is .Some(field) { if !names.insert(key_of(field)?) { return true } }
+    false
 }
 
 /// It is not worth losing an answer over: what isn't a count is left out.

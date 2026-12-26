@@ -85,7 +85,10 @@ priv fn question_request(body: str) -> http.ClientRequest { http.ClientRequest.p
 test "an answer that doesn't fit leaves the recording that was there" {
     provide { std.sys.MemFs, http.Client.Stub(.empty()), std.sys.Clock.Test, std.sys.Random.Fixed, Record("answers") } {
         let jev = Jev.new("k")
-        for (body, fits) in [(YES, true), ("{\"oops\":1}", false)] {
+        for (body, fits) in [
+            (YES, true), ("{\"oops\":1}", false), (YES.replace("\"noul\":0.9", "\"noul\":0.9,\"noul\":0.8"), false),
+            (YES.replace("\"damaged\":", "\"damaged\":{\"type\":\"noul\",\"noul\":0.1},\"damaged\":"), false),
+        ] {
             http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 200, body: std.bytes.of_str(body) }))
             assert (try jev.ask<Damage>(.Text { text: "x" })).is_ok() == fits
         }

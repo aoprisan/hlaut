@@ -71,7 +71,8 @@ pub fn Jev.ask<T: Rubric + std.Json>(jev: Jev, state: State) -> Reply<T> needs {
 ///
 /// What can pass is tried again in rounds: first every state once, then those that failed, after one wait
 /// for all. `retry.budget` limits that wait and not the whole, which takes as long as there are states. If a
-/// whole group of them gets no answer at all, the rest of that round isn't sent and has the same error.
+/// whole group of them gets no answer at all, the others wait for the next round and go first in it. If that
+/// goes on for as many rounds as `retry.max` allows, they are never sent, and their `Network` error says so.
 /// Everything is in memory until the end, so hand in millions of states in parts.
 ///
 /// The program has to provide `http.Client.Live` or `http.Client.Reactor`. With `http.ClientFetch` it works
@@ -135,66 +136,78 @@ priv fn send(jev: Jev, message: Message) -> Received needs { http.Client, std.sy
 priv fn send_all(jev: Jev, messages: Vec<Result<Message, Error>>, at_once: u64) -> Vec<Result<Received, Error>> needs { http.Client, std.sys.Clock, std.sys.Random } {
     let most = std.num.clamp(at_once, 1, http.CLIENT_DEFAULT_BATCH_CONNS_PER_HOST)
     let results: Vec<Result<Received, Error>> = []
+    let tries: Vec<u32> = []
     let open: Vec<u64> = []
     for i in 0..messages.len() {
+        tries.push(0)
         match messages[i] {
             .Ok(_) => {
-                results.push(.Err(.Cancelled))
+                results.push(.Err(.Network { why: NOT_SENT.clone() }))
                 open.push(i)
             },
             .Err(error) => results.push(.Err(error.clone())),
         }
     }
-    let retries: u32 = 0
+    // Rounds in a row in which nobody answered.
+    let silent: u32 = 0
     while !open.is_empty() {
         let roll = dice()
         let longest = NO_TIME
         let again: Vec<u64> = []
+        let answered = false
         // Why nobody answers, once that is clear. The rest of the round is not sent then.
         let gone: Option<Error> = .None
         let from: u64 = 0
-        while from < open.len() {
+        while from < open.len() && gone is .None {
             let to = std.num.min(from + most * TURNS, open.len())
             let piece = open[from..to].to_vec()
             from = to
-            let answers: Vec<Result<Received, Error>> = []
-            if gone is .Some(error) {
-                for _ in piece { answers.push(.Err(error.clone())) }
-            } else {
-                answers = try { send_piece(jev, messages, piece, most, retries)? } catch {
-                    // It is about the key or the address, so it is the same for all of them.
-                    error => {
-                        for i in open { results[i] = .Err(error.clone()) }
-                        return results
-                    },
-                }
-                gone = nobody(answers)
+            let answers = try { send_piece(jev, messages, piece, most, tries)? } catch {
+                // It is about the key or the address, so it is the same for all of them.
+                error => {
+                    for i in open { results[i] = .Err(error.clone()) }
+                    return results
+                },
             }
+            gone = nobody(answers)
+            if gone is .None { answered = true }
             for k in 0..piece.len() {
-                if answers[k] is .Err(error) && jev.retry.wait(error, retries, NO_TIME, roll) is .Some(wait) {
+                let i = piece[k]
+                if answers[k] is .Err(error) && jev.retry.wait(error, tries[i], NO_TIME, roll) is .Some(wait) {
                     longest = std.num.max(longest, wait)
-                    again.push(piece[k])
+                    again.push(i)
                 }
-                results[piece[k]] = answers[k].clone()
+                tries[i] += 1
+                results[i] = answers[k].clone()
             }
         }
-        open = again
+        // Those that had no turn come first now, or the same few could keep them waiting for ever.
+        let next = open[from..open.len()].to_vec()
+        if answered { silent = 0 }
+        if gone is .Some(error) && !next.is_empty() {
+            let .Some(wait) = jev.retry.wait(error, silent, NO_TIME, roll) else { return results }
+            longest = std.num.max(longest, wait)
+            silent += 1
+        }
+        next.append_copy(again)
+        open = next
         if !open.is_empty() { std.sys.Clock.sleep(longest) }
-        retries += 1
     }
     results
 }
+
+priv const NOT_SENT: str = "not sent, since nobody answered the others"
 
 /// How many times `at_once` go to `http` together. It counts timeouts from the start of such a piece, so a
 /// long one would take as long to notice that nobody answers.
 priv const TURNS: u64 = 4
 
-priv fn send_piece(jev: Jev, messages: Vec<Result<Message, Error>>, piece: Vec<u64>, most: u64, retries: u32) -> Vec<Result<Received, Error>> needs { http.Client } fails { Error } {
+priv fn send_piece(jev: Jev, messages: Vec<Result<Message, Error>>, piece: Vec<u64>, most: u64, tries: Vec<u32>) -> Vec<Result<Received, Error>> needs { http.Client } fails { Error } {
     let reqs: Vec<http.ClientRequest> = []
     let turns = (piece.len() - 1) / most + 1
     for i in piece {
         let .Ok(message) = messages[i] else { continue }
-        let req = request(jev, message, times(jev.timeout, turns), retries)?
+        let req = request(jev, message, times(jev.timeout, turns), tries[i])?
         let timeout = req.timeout
         timeout.connect_ms = timeout.total_ms
         timeout.headers_ms = http_ms(jev.timeout)
@@ -304,7 +317,8 @@ priv fn request(jev: Jev, message: Message, total: std.time.Duration, retries: u
         let url = "$base${message.path}"
         let start = if message.body.is_empty() { http.ClientRequest.get(url) } else { http.ClientRequest.post(url).with_json_body(message.body) }
         let req = start.with_timeout(timeout)
-        for (name, value) in jev.headers { req = req.with_header(name, value)? }
+        for (name, value) in jev.headers { if !is_ours(name) { req = req.with_header(name, value)? } }
+        if !message.body.is_empty() { req = req.with_header("Content-Type", "application/json")? }
         req = req
             .with_bearer(jev.key.expose())?
             .with_header("Accept", "application/json")?
@@ -313,6 +327,14 @@ priv fn request(jev: Jev, message: Message, total: std.time.Duration, retries: u
         if message.eyes { req = req.with_header("TypeSafe-Danger-Zone-Images", "true")? }
         if retries == 0 { req } else { req.with_header("X-TypeSafe-Retry-Count", "$retries")? }
     } catch { _ => fail .Setup { why: "the API key or a header has a character that isn't allowed" } }
+}
+
+/// Headers that depend on the request, so that a caller's own can only be wrong.
+priv fn is_ours(name: str) -> bool {
+    match std.text.lower(name) {
+        "x-typesafe-retry-count" | "content-type" | "content-length" | "transfer-encoding" | "host" => true,
+        _ => false,
+    }
 }
 
 priv fn http_error(error: http.ClientError) -> Error {

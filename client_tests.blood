@@ -51,6 +51,9 @@ test "the message of an error body" {
         (r#"{"detail":[{"input":"my secret"}]}"#, "529 (no message)"),
         (r#"{"detail":[]}"#, "529 (no message)"),
         (r#"["my secret"]"#, "529 (no message)"),
+        (r#"{"detail":{"type":"x","input":"my secret"}"#, "529 (x)"),
+        (r#"data: {"input":"my secret"}"#, "529 (no message)"),
+        (r#"{"detail":{"type":""}}"#, "529 (no message)"),
         ("Overloaded", "Overloaded"),
         ("", "529 (no body)"),
     ] { assert error_message(529, body) == message }
@@ -101,12 +104,17 @@ test "the timeout, the address and more headers reach the request" {
         jev.retry.budget = std.time.seconds(600)
         jev.headers.push(("cf-aig-authorization", "Bearer other"))
         jev.headers.push(("Authorization", "Bearer wrong"))
+        jev.headers.push(("content-type", "text/other"))
+        jev.headers.push(("X-Typesafe-Retry-Count", "7"))
+        jev.headers.push(("Content-Length", "1"))
         let _ = jev.ask<Damage>(.Text { text: "x" })?
         let sent = http.ClientStubCtrl.requests()[0].clone()
         assert sent.url == "https://gateway.example/jev/v1/systemone"
         assert sent.timeout.total_ms == 120_000 && sent.timeout.headers_ms == 120_000 && sent.timeout.idle_ms == 120_000
         assert sent.headers.get("cf-aig-authorization") == .Some("Bearer other")
         assert sent.headers.get("Authorization") == .Some("Bearer k")
+        assert sent.headers.get("Content-Type") == .Some("application/json")
+        assert !sent.headers.contains("X-TypeSafe-Retry-Count") && !sent.headers.contains("Content-Length")
         jev.headers.push(("bad\nname", "x"))
         assert (try jev.ask<Damage>(.Text { text: "x" })) is .Err(.Setup { .. })
     }
