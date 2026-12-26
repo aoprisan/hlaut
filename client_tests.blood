@@ -27,14 +27,14 @@ test "an answer comes back typed" {
 test "an error status keeps the server's message" {
     provide { http.Client.Stub(.empty()), std.sys.Clock.Test, std.sys.Random.Fixed } {
         let result = asked(422, r#"{"detail":[{"loc":["body","questions","damaged",0],"msg":"Field required","type":"missing"}]}"#)
-        assert result == .Err(.Api { status: 422, message: "questions.damaged.0: Field required", request_id: .None, wait_ms: .None })
+        assert result == .Err(.Api { status: 422, message: "questions.damaged.0: Field required", request_id: .None, wait: .None })
     }
 }
 
 test "only errors that can pass are temporary" {
     let cases: Vec<(u16, bool)> = [(400, false), (401, false), (408, true), (413, false), (422, false), (429, true), (500, true), (529, true)]
     for (status, yes) in cases {
-        assert Error.Api { status, message: "", request_id: .None, wait_ms: .None }.is_temporary() == yes
+        assert Error.Api { status, message: "", request_id: .None, wait: .None }.is_temporary() == yes
     }
 }
 

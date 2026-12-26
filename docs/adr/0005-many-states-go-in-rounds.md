@@ -7,8 +7,8 @@
 **Decision.**
 
 - `Jev.ask_all` sends every state once, waits once, and sends those that failed again. After a "too many requests" it helps nobody if the others go on at full speed.
-- `connect_ms` and `total_ms` grow with the length of the queue. `headers_ms` and `idle_ms` stay at `timeout_ms`, which is what ends a try that hangs.
-- `retry.budget_ms` limits only a wait. A limit for the whole would depend on the number of states.
+- `connect_ms` and `total_ms` grow with the length of the queue. `headers_ms` and `idle_ms` stay at `timeout`, which is what ends a try that hangs.
+- `retry.budget` limits only a wait. A limit for the whole would depend on the number of states.
 - `at_once` has no default, since only the caller knows their rate limit. It ends at 64, where `http` stops opening connections to one host.
 - One `Result` per state. The function itself doesn't fail.
 

@@ -10,8 +10,8 @@ pub struct Jev {
     /// A gateway works too, see docs/wire.md section 9.
     pub base_url: str = BASE_URL
     pub model: str = MODEL
-    /// For one try.
-    pub timeout_ms: u64 = 10_000
+    /// For one try. There is no "off": give a long one, and a longer `retry.budget`.
+    pub timeout: std.time.Duration = std.time.seconds(10)
     pub retry: Retry = Retry {}
 }
 
@@ -65,7 +65,7 @@ pub fn Jev.ask<T: Rubric + std.Json>(jev: Jev, state: State) -> Reply<T> needs {
 /// the order of `states`, and one that failed doesn't stop the others.
 ///
 /// What can pass is tried again in rounds: first every state once, then those that failed, after one wait
-/// for all. `retry.budget_ms` limits that wait and not the whole, which takes as long as there are states.
+/// for all. `retry.budget` limits that wait and not the whole, which takes as long as there are states.
 /// Everything is in memory until the end, so hand in millions of states in parts.
 ///
 /// The program has to provide `http.Client.Live` or `http.Client.Reactor`. With `http.ClientFetch` it works
@@ -89,19 +89,17 @@ priv struct Received { body: str, request_id: Option<str> }
 
 /// Sends it, and again after an error that can pass.
 priv fn send(jev: Jev, message: Message) -> Received needs { http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
-    let start = std.sys.Clock.now()
+    let start = right_now()
     let retries: u32 = 0
     loop {
-        // Rounded down, so that the time left is never 0 for a try that `wait_ms` allowed.
-        let spent = (std.sys.Clock.now() - start) / 1_000_000
-        let left = std.u64.saturating_sub(jev.retry.budget_ms, spent)
-        let req = request(jev, message, std.num.min(jev.timeout_ms, left), retries)?
+        let left = minus(jev.retry.budget, std.time.since(start, right_now()))
+        let req = request(jev, message, std.num.min(jev.timeout, left), retries)?
         match try { received(try http.Client.execute(req))? } {
             .Ok(done) => return done,
             .Err(error) => {
-                let now = (std.sys.Clock.now() - start) / 1_000_000
-                let .Some(wait) = jev.retry.wait_ms(error, retries, now, dice()) else { fail error }
-                pause(wait)
+                let spent = std.time.since(start, right_now())
+                let .Some(wait) = jev.retry.wait(error, retries, spent, dice()) else { fail error }
+                std.sys.Clock.sleep(wait)
             },
         }
         retries += 1
@@ -128,11 +126,11 @@ priv fn send_all(jev: Jev, messages: Vec<Result<Message, Error>>, at_once: u64) 
             let .Ok(message) = messages[i] else { continue }
             // `http` counts the whole time from the start of the round, also while a request waits for its turn.
             let turns = (open.len() - 1) / most + 1
-            match try request(jev, message, std.u64.saturating_mul(jev.timeout_ms, turns), retries) {
+            match try request(jev, message, times(jev.timeout, turns), retries) {
                 .Ok(req) => {
                     let timeout = req.timeout
                     timeout.connect_ms = timeout.total_ms
-                    timeout.headers_ms = std.num.max(jev.timeout_ms, 1)
+                    timeout.headers_ms = http_ms(jev.timeout)
                     timeout.idle_ms = timeout.headers_ms
                     reqs.push(req.with_timeout(timeout))
                 },
@@ -144,19 +142,19 @@ priv fn send_all(jev: Jev, messages: Vec<Result<Message, Error>>, at_once: u64) 
             }
         }
         let roll = dice()
-        let longest: u64 = 0
+        let longest = NO_TIME
         let again: Vec<u64> = []
         let answers = http.Client.execute_all(reqs, most)
         for k in 0..open.len() {
             let result = try received(answers[k].clone())
-            if result is .Err(error) && jev.retry.wait_ms(error, retries, 0, roll) is .Some(wait) {
+            if result is .Err(error) && jev.retry.wait(error, retries, NO_TIME, roll) is .Some(wait) {
                 longest = std.num.max(longest, wait)
                 again.push(open[k])
             }
             results[open[k]] = result
         }
         open = again
-        if !open.is_empty() { pause(longest) }
+        if !open.is_empty() { std.sys.Clock.sleep(longest) }
         retries += 1
     }
     results
@@ -169,15 +167,11 @@ priv fn received(result: Result<http.ClientResponse, http.ClientError>) -> Recei
             let request_id = header(resp, "x-typesafe-request-id")
             let body = std.text.from_utf8_lossy(resp.bytes())
             if !resp.is_ok() {
-                fail .Api { status: resp.status, message: error_message(resp.status, body), request_id, wait_ms: wait_hint(resp) }
+                fail .Api { status: resp.status, message: error_message(resp.status, body), request_id, wait: wait_hint(resp) }
             }
             Received { body, request_id }
         },
     }
-}
-
-priv fn pause(ms: u64) needs { std.sys.Clock } {
-    std.sys.Clock.sleep(std.time.nanos(std.u64.saturating_mul(ms, 1_000_000)))
 }
 
 /// From 0 to 255. Without random numbers the waits are only less spread out.
@@ -222,11 +216,10 @@ pub fn read_reply<T: std.Json>(body: str, request_id: Option<str>) -> Reply<T> f
 }
 
 /// `retries` counts the tries before this one.
-priv fn request(jev: Jev, message: Message, total_ms: u64, retries: u32) -> http.ClientRequest fails { Error } {
+priv fn request(jev: Jev, message: Message, total: std.time.Duration, retries: u32) -> http.ClientRequest fails { Error } {
     if jev.key.expose().is_empty() { fail .Setup { why: "the API key is empty" } }
     let timeout = http.ClientTimeout.default()
-    // To `http` a 0 means "no limit".
-    timeout.total_ms = std.num.max(total_ms, 1)
+    timeout.total_ms = http_ms(total)
     let base = jev.base_url.strip_suffix("/") ?? jev.base_url
     try {
         let req = http.ClientRequest.post("$base/v1/systemone")
@@ -261,18 +254,19 @@ priv fn header(resp: http.ClientResponse, name: str) -> Option<str> {
 
 /// How long the server asks us to wait: `retry-after-ms`, else `retry-after`, in seconds or as a date.
 /// More than a day counts as a day.
-priv fn wait_hint(resp: http.ClientResponse) -> Option<u64> {
-    if number(header(resp, "retry-after-ms")) is .Some(ms) { return .Some(ms.min(DAY_MS).to_u64()) }
+priv fn wait_hint(resp: http.ClientResponse) -> Option<std.time.Duration> {
+    if number(header(resp, "retry-after-ms")) is .Some(ms) { return .Some(at_most_a_day(ms / 1_000.0)) }
     let text = header(resp, "retry-after")
-    if number(text) is .Some(seconds) { return .Some((seconds * 1_000.0).min(DAY_MS).to_u64()) }
+    if number(text) is .Some(seconds) { return .Some(at_most_a_day(seconds)) }
     // Both dates are the server's, so it doesn't matter if our clock is wrong.
     let .Some(until) = http.parse_date(text ?? "") else { return .None }
     let .Some(now) = http.parse_date(header(resp, "date") ?? "") else { return .None }
-    let ms = until.ns / 1_000_000 - now.ns / 1_000_000
-    if ms < 0 { .Some(0) } else { .Some(std.num.min(ms.to_u64(), 86_400_000)) }
+    .Some(std.num.clamp(std.time.between(now, until), NO_TIME, ONE_DAY))
 }
 
-priv const DAY_MS: f64 = 86_400_000.0
+priv fn at_most_a_day(seconds: f64) -> std.time.Duration {
+    if seconds >= 86_400.0 { ONE_DAY } else { std.time.nanos((seconds * 1_000_000_000.0).to_u64()) }
+}
 
 priv fn number(value: Option<str>) -> Option<f64> {
     let .Some(text) = value else { return .None }

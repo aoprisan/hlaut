@@ -6,8 +6,8 @@ namespace hlaut
 pub enum Error {
     /// The request was not sent.
     Setup { why: str }
-    /// The server answered with an error status.
-    Api { status: u16, message: str, request_id: Option<str>, wait_ms: Option<u64> }
+    /// The server answered with an error status. `wait` is how long it asks us to wait.
+    Api { status: u16, message: str, request_id: Option<str>, wait: Option<std.time.Duration> }
     /// No answer arrived.
     Network { why: str }
     TimedOut
