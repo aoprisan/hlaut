@@ -39,7 +39,7 @@ if reply.answers.urgent.is_yes(0.8) && reply.answers.team.value == Team.Billing 
 | `hlaut.Choice<E>` | one of the variants of `E` | `value`, `confidence`, `probabilities` |
 | `hlaut.Score<L>` | a scale; the variants of `L` are its levels, lowest first | `value` from 0, `confidence`, `probabilities` |
 
-Errors that can pass are tried again: twice, after about 0.5 s and 1 s or when the server says, and all within 30 s. `jev.retry` changes that.
+Errors that can pass are tried again: twice, after about 0.5 s and 1 s or when the server says, and all within 30 s. `jev.retry` and `jev.timeout` change that: `jev.timeout = std.time.seconds(5)`.
 
 `jev.ask_all<Triage>(states, 16)` asks about many states, 16 at a time, and gives a result for each in their order. Provide `http.Client.Live` for it: `http.ClientFetch` sends one after the other. [`examples/many.blood`](examples/many.blood) sorts a file this way.
 

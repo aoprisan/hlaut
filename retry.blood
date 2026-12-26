@@ -1,4 +1,4 @@
-/// When to try again, and when to stop. `Retry.wait_ms` holds all the arithmetic and is pure.
+/// When to try again, and when to stop. `Retry.wait` holds all the arithmetic and is pure.
 namespace hlaut
 
 /// How often to try again after an error that can pass. The defaults are those of TypeSafe's own SDKs, see
@@ -8,33 +8,31 @@ pub struct Retry {
     /// Tries after the first one; 0 turns retries off.
     pub max: u32 = 2
     /// The wait before the first retry. It doubles for each one after that.
-    pub first_ms: u64 = 500
+    pub first: std.time.Duration = std.time.millis(500)
     /// The longest wait we choose ourselves.
-    pub cap_ms: u64 = 5_000
+    pub cap: std.time.Duration = std.time.seconds(5)
     /// For a whole call, with all its tries and waits. A try gets no more time than is left of it.
-    pub budget_ms: u64 = 30_000
+    pub budget: std.time.Duration = std.time.seconds(30)
 }
 
 /// How long to wait before trying again, or `.None` to give up and report `error`.
 ///
-/// `retries` counts those already made, and `spent_ms` is the time since the call began: a wait that would
+/// `retries` counts those already made, and `spent` is the time since the call began: a wait that would
 /// reach the budget is not worth starting. `dice` takes off up to a quarter of our own waits, so that
 /// clients that failed together don't all come back together. The server's wait is taken as it is.
-pub fn Retry.wait_ms(retry: Retry, error: Error, retries: u32, spent_ms: u64, dice: u8) -> Option<u64> {
+pub fn Retry.wait(retry: Retry, error: Error, retries: u32, spent: std.time.Duration, dice: u8) -> Option<std.time.Duration> {
     if retries >= retry.max || !error.is_temporary() { return .None }
-    let asked: Option<u64> = match error { .Api { wait_ms, .. } => wait_ms, _ => .None }
-    let wait = asked ?? spread(retry.backoff_ms(retries), dice)
-    if std.u64.saturating_add(spent_ms, wait) >= retry.budget_ms { .None } else { .Some(wait) }
+    let asked: Option<std.time.Duration> = match error { .Api { wait, .. } => wait, _ => .None }
+    let wait = asked ?? spread(retry.backoff(retries), dice)
+    if plus(spent, wait) >= retry.budget { .None } else { .Some(wait) }
 }
 
-priv fn spread(ms: u64, dice: u8) -> u64 { ms - ms / 1_024 * dice.to_u64() - ms % 1_024 * dice.to_u64() / 1_024 }
-
-priv fn Retry.backoff_ms(retry: Retry, retries: u32) -> u64 {
-    let wait = std.num.min(retry.first_ms, retry.cap_ms)
+priv fn Retry.backoff(retry: Retry, retries: u32) -> std.time.Duration {
+    let wait = std.num.max(std.num.min(retry.first, retry.cap), NO_TIME)
     for _ in 0..retries {
         // Stop at the cap, so that many retries neither overflow nor take long to count.
-        if wait == 0 || wait >= retry.cap_ms { break }
-        wait = std.num.min(std.u64.saturating_mul(wait, 2), retry.cap_ms)
+        if wait == NO_TIME || wait >= retry.cap { break }
+        wait = std.num.min(times(wait, 2), retry.cap)
     }
     wait
 }

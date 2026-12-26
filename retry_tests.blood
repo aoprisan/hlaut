@@ -2,41 +2,43 @@ namespace hlaut
 
 // The arithmetic, without a clock.
 
-priv fn failed(status: u16, wait_ms: Option<u64>) -> Error {
-    .Api { status, message: "", request_id: .None, wait_ms }
+priv fn ms(n: u64) -> std.time.Duration { std.time.nanos(std.u64.saturating_mul(n, 1_000_000)) }
+
+priv fn failed(status: u16, wait: Option<std.time.Duration>) -> Error {
+    .Api { status, message: "", request_id: .None, wait }
 }
 
 test "waits double from half a second and stop growing at the cap" {
-    let retry = Retry { max: 100, budget_ms: std.u64.MAX }
+    let retry = Retry { max: 100, budget: ms(std.u64.MAX) }
     for (retries, wait) in [(0u32, 500u64), (1, 1_000), (2, 2_000), (3, 4_000), (4, 5_000), (99, 5_000)] {
-        assert retry.wait_ms(failed(529, .None), retries, 0, 0) == .Some(wait)
+        assert retry.wait(failed(529, .None), retries, ms(0), 0) == .Some(ms(wait))
     }
-    assert Retry { first_ms: 9_000 }.wait_ms(.TimedOut, 0, 0, 0) == .Some(5_000)
-    assert Retry { max: 100, first_ms: 0 }.wait_ms(.TimedOut, 50, 0, 255) == .Some(0)
+    assert Retry { first: ms(9_000) }.wait(.TimedOut, 0, ms(0), 0) == .Some(ms(5_000))
+    assert Retry { max: 100, first: ms(0) }.wait(.TimedOut, 50, ms(0), 255) == .Some(ms(0))
 }
 
 test "chance takes off at most a quarter, and only from our own waits" {
-    assert Retry {}.wait_ms(.TimedOut, 0, 0, 128) == .Some(438)
-    assert Retry {}.wait_ms(.TimedOut, 0, 0, 255) == .Some(376)
-    assert Retry {}.wait_ms(failed(429, .Some(2_000)), 0, 0, 255) == .Some(2_000)
-    let huge = Retry { first_ms: std.u64.MAX, cap_ms: std.u64.MAX, budget_ms: std.u64.MAX }.wait_ms(.TimedOut, 0, 0, 255)
-    assert huge is .Some(ms) && ms > std.u64.MAX / 4 * 3
+    assert Retry {}.wait(.TimedOut, 0, ms(0), 128) == .Some(std.time.nanos(437_500_000))
+    assert Retry {}.wait(.TimedOut, 0, ms(0), 255) == .Some(std.time.nanos(375_488_282))
+    assert Retry {}.wait(failed(429, .Some(ms(2_000))), 0, ms(0), 255) == .Some(ms(2_000))
+    let huge = Retry { first: ms(std.u64.MAX), cap: ms(std.u64.MAX), budget: ms(std.u64.MAX) }.wait(.TimedOut, 0, ms(0), 255)
+    assert huge is .Some(wait) && wait > std.time.nanos(std.i64.MAX.to_u64() / 4 * 3)
 }
 
 test "it gives up after `max` retries, and at once on an error that can't pass" {
-    assert Retry {}.wait_ms(.TimedOut, 1, 0, 0) is .Some(_)
-    assert Retry {}.wait_ms(.TimedOut, 2, 0, 0) == .None
-    assert Retry { max: 0 }.wait_ms(.TimedOut, 0, 0, 0) == .None
-    for error in [failed(400, .Some(1)), Error.Unexpected { why: "" }, .Setup { why: "" }, .Cancelled] {
-        assert Retry {}.wait_ms(error, 0, 0, 0) == .None
+    assert Retry {}.wait(.TimedOut, 1, ms(0), 0) is .Some(_)
+    assert Retry {}.wait(.TimedOut, 2, ms(0), 0) == .None
+    assert Retry { max: 0 }.wait(.TimedOut, 0, ms(0), 0) == .None
+    for error in [failed(400, .Some(ms(1))), Error.Unexpected { why: "" }, .Setup { why: "" }, .Cancelled] {
+        assert Retry {}.wait(error, 0, ms(0), 0) == .None
     }
 }
 
 test "it gives up before a wait that would reach the budget" {
-    assert Retry {}.wait_ms(.TimedOut, 0, 29_499, 0) == .Some(500)
-    assert Retry {}.wait_ms(.TimedOut, 0, 29_500, 0) == .None
-    assert Retry {}.wait_ms(failed(429, .Some(30_000)), 0, 0, 0) == .None
-    assert Retry {}.wait_ms(failed(429, .Some(std.u64.MAX)), 0, 5, 0) == .None
+    assert Retry {}.wait(.TimedOut, 0, ms(29_499), 0) == .Some(ms(500))
+    assert Retry {}.wait(.TimedOut, 0, ms(29_500), 0) == .None
+    assert Retry {}.wait(failed(429, .Some(ms(30_000))), 0, ms(0), 0) == .None
+    assert Retry {}.wait(failed(429, .Some(ms(std.u64.MAX))), 0, ms(5), 0) == .None
 }
 
 // Whole calls. `Script` answers with one reply after the other and the clock is simulated, so nothing
@@ -130,13 +132,16 @@ test "the server's wait goes before ours" {
 }
 
 test "if the server asks for more than the budget, the error says how much" {
-    for (text, ms) in [("60", 60_000u64), ("1e300", 86_400_000)] {
+    for (text, ms) in [("60", 60_000u64), ("100000", 86_400_000), ("1e300", 86_400_000)] {
         let played = play([step(429, [("retry-after", text.clone())]), step(200, [])])
-        assert played.result == .Err(.Api { status: 429, message: "429 (no body)", request_id: .None, wait_ms: .Some(ms) })
+        assert played.result == .Err(.Api { status: 429, message: "429 (no body)", request_id: .None, wait: .Some(std.time.millis(ms.to_i64())) })
         assert played.ms == 0
     }
+    let gone = step(429, [("retry-after", "Wed, 21 Oct 2026 07:27:00 GMT"), ("date", "Wed, 21 Oct 2026 07:28:00 GMT")])
+    let past = play([gone.clone(), gone.clone(), gone])
+    assert past.result is .Err(.Api { wait: .Some(wait), .. }) && wait == NO_TIME
     let far = play([step(429, [("retry-after", "Fri, 11 Apr 2262 00:00:00 GMT"), ("date", "Mon, 01 Jan 1680 00:00:00 GMT")])])
-    assert far.result is .Err(.Api { wait_ms: .Some(86_400_000), .. })
+    assert far.result is .Err(.Api { wait: .Some(wait), .. }) && wait == ONE_DAY
 }
 
 test "a whole call takes no longer than its budget" {
@@ -146,4 +151,18 @@ test "a whole call takes no longer than its budget" {
     assert played.sent == 3
     assert played.timeout_ms == 8_500
     assert played.ms == 30_000
+}
+
+test "a timeout reaches `http` rounded up, and never as its 0 for no limit" {
+    let cases: Vec<(std.time.Duration, u64)> = [
+        (std.time.nanos(1), 1), (ms(1), 1), (std.time.nanos(1_000_001), 2), (std.time.seconds(10), 10_000),
+        (ms(0), 1), (std.time.seconds(-1), 1), (ms(std.u64.MAX), 9_223_372_036_855),
+    ]
+    for (d, sent) in cases { assert http_ms(d) == sent }
+}
+
+test "negative waits count as none, and the longest budget doesn't overflow" {
+    let retry = Retry { max: 100, first: std.time.seconds(-1), cap: std.time.seconds(-1), budget: ms(std.u64.MAX) }
+    assert retry.wait(.TimedOut, 50, ms(0), 255) == .Some(ms(0))
+    assert retry.wait(failed(429, .Some(ms(std.u64.MAX))), 0, ms(5), 0) == .None
 }
