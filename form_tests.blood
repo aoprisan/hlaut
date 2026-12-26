@@ -35,7 +35,7 @@ test "answers come back under the names of the questions" {
         assert reply.answers.get("department")? is .Choice { answer } && answer.value == "technical" && answer.confidence == 0.596
         assert reply.answers.get("frustration")? is .Score { answer } && answer.value == 1.035
         assert reply.answers.get("is_urgent")? is .Yes { answer } && answer.is_yes(0.9)
-        assert reply.usage.input_tokens == 312
+        assert reply.usage.input_tokens == .Some(312)
         let sent = http.ClientStubCtrl.requests()
         assert sent[0].body == http.ClientBody.Json { data: request_body<Triage>("jev-latest", .Text { text: "x" }) }
     }
@@ -48,11 +48,22 @@ test "an answer that doesn't fit the form is refused" {
         ("\"type\": \"noul\", \"noul\"", "\"type\": \"score\", \"noul\""),
         ("\"noul\": 0.999", "\"noul\": \"yes\""),
         ("\"model\"", "\"modell\""),
+        // Numbers that can't be what they should.
+        ("\"noul\": 0.999", "\"noul\": 99.9"),
+        ("\"noul\": 0.999", "\"noul\": -0.1"),
+        ("\"score\": 1.035", "\"score\": 2.5"),
+        ("\"confidence\": 0.596", "\"confidence\": 1.5"),
     ] {
         let text = REPLY.replace(from, to)
         assert text != REPLY
         let result = try triage_form().read(text, .None)
         assert result is .Err(.Unexpected { .. })
+        assert (try read_reply<Triage>(text, .None)) is .Err(.Unexpected { .. })
+    }
+    // Something after the answer, or its end missing.
+    for text in ["$REPLY {}", REPLY.trim().strip_suffix("}")?] {
+        assert (try triage_form().read(text, .Some("req_1"))) is .Err(.Unexpected { request_id: .Some("req_1"), .. })
+        assert (try read_reply<Triage>(text, .Some("req_1"))) is .Err(.Unexpected { request_id: .Some("req_1"), .. })
     }
     // Sent as `null`, but still an option.
     assert triage_form().read(REPLY.replace("\"choice\": \"technical\"", "\"choice\": \"sales\""), .None)?.answers.len() == 3
@@ -74,6 +85,7 @@ test "a form that the API would refuse is not sent" {
         (r#"{"a":{"type":"choice"}}"#, "no `criteria`"),
         (r#"{"a":{"type":"choice","criteria":["x"]}}"#, "not an object"),
         (r#"{"a":{"type":"choice","criteria":{}}}"#, "0 options"),
+        (r#"{"a":{"type":"choice","criteria":{"x":"1","\u0078":"2"}}}"#, "two options of one name"),
         (r#"{"a":{"type":"score","criteria":{"0":"x"}}}"#, "not a list"),
     ] {
         let result = try Form.from_json(json)

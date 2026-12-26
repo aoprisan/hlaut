@@ -60,6 +60,12 @@ expect renames-that-differ "which: \`@std.Json(flatten: ..)\` isn't supported in
     @std.Json(flatten) which: hlaut.Yes
 }
 CODE
+expect a-default "which: a question can't have a default value" <<'CODE'
+@derive(std.Json, hlaut.Rubric) struct Case {
+    /// Which?
+    which: hlaut.Yes = hlaut.Yes { probability: 1.0 }
+}
+CODE
 
 [ "$failed" = 0 ] || exit 1
 echo "refusals: ok"

@@ -30,6 +30,10 @@ lint:
 e2e:
     tools/e2e.sh
 
+# The models of the API; asks no question, but needs TYPESAFE_API_KEY
+models:
+    blood run models.main
+
 # The example against the real API; needs TYPESAFE_API_KEY and costs a little
 example *args:
     blood run triage.main -- "$@"

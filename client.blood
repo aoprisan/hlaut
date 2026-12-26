@@ -10,9 +10,13 @@ pub struct Jev {
     /// A gateway works too, see docs/wire.md section 9.
     pub base_url: str = BASE_URL
     pub model: str = MODEL
+    /// Room for 262k tokens instead of 64k. **Experimental** at TypeSafe: slower and less accurate.
+    pub long_context: bool = false
     /// For one try. There is no "off": give a long one, and a longer `retry.budget`.
     pub timeout: std.time.Duration = std.time.seconds(10)
     pub retry: Retry = Retry {}
+    /// Sent with every request, such as the key of a gateway. They can't replace the headers of this package.
+    pub headers: Vec<(str, str)> = []
 }
 
 pub fn Jev.new(key: str) -> Jev { Jev { key: std.Redacted.new(key.trim().clone()) } }
@@ -36,14 +40,15 @@ priv fn setting(name: str) -> Option<str> needs { std.sys.Env } {
 @derive(Eq, Show)
 pub enum State {
     Text { text: str }
-    /// An object or array, already encoded: `.Json { json: std.json.encode(order) }`.
+    /// An object, array or text, already encoded: `.Json { json: std.json.encode(order) }`.
     Json { json: str }
     /// The same with images: `.Pictured { json: r#"{"photo":"office"}"#, images: [image] }`. Experimental.
     Pictured { json: str, images: Vec<Image> }
 }
 
-@derive(std.Json, Copy, Eq, Show, std.Default)
-pub struct Usage { pub input_tokens: u64 = 0, pub output_tokens: u64 = 0 }
+/// `.None` if the server didn't say.
+@derive(Copy, Eq, Show, std.Default)
+pub struct Usage { pub input_tokens: Option<u64> = .None, pub output_tokens: Option<u64> = .None }
 
 @derive(Eq, Show)
 pub struct Reply<T> {
@@ -65,23 +70,41 @@ pub fn Jev.ask<T: Rubric + std.Json>(jev: Jev, state: State) -> Reply<T> needs {
 /// the order of `states`, and one that failed doesn't stop the others.
 ///
 /// What can pass is tried again in rounds: first every state once, then those that failed, after one wait
-/// for all. `retry.budget` limits that wait and not the whole, which takes as long as there are states.
+/// for all. `retry.budget` limits that wait and not the whole, which takes as long as there are states. If a
+/// whole group of them gets no answer at all, the rest of that round isn't sent and has the same error.
 /// Everything is in memory until the end, so hand in millions of states in parts.
 ///
 /// The program has to provide `http.Client.Live` or `http.Client.Reactor`. With `http.ClientFetch` it works
 /// too, but one after the other.
 pub fn Jev.ask_all<T: Rubric + std.Json>(jev: Jev, states: Vec<State>, at_once: u64) -> Vec<Result<Reply<T>, Error>> needs { http.Client, std.sys.Clock, std.sys.Random } {
-    let questions = questions_of<T>()
-    let messages: Vec<Result<Message, Error>> = []
-    for state in states { messages.push(try message(jev.model, state, questions)) }
     let replies: Vec<Result<Reply<T>, Error>> = []
-    for sent in send_all(jev, messages, at_once) {
+    for sent in send_all(jev, messages_of(jev, states, questions_of<T>()), at_once) {
         replies.push(match sent {
             .Ok(got) => try read_reply<T>(got.body, got.request_id),
             .Err(error) => .Err(error.clone()),
         })
     }
     replies
+}
+
+/// A model the API offers.
+@derive(std.Json, Eq, Show)
+pub struct Model { pub name: str, pub description: str, pub release_date: str }
+
+@derive(std.Json)
+priv struct Models { models: Vec<Model> }
+
+/// The models that have a name of their own. Exact versions, such as "jev-1.14.0", work without being here.
+pub fn Jev.models(jev: Jev) -> Vec<Model> needs { http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
+    let sent = send(jev, Message { path: "/v1/models", body: "", eyes: false })?
+    let found = try { std.json.decode<Models>(sent.body)? } catch { std.json.Bad { .. } => fail .Unexpected { why: "the list of models doesn't have the shape it should", request_id: sent.request_id } }
+    match move found { Models { models } => models }
+}
+
+priv fn messages_of(jev: Jev, states: Vec<State>, questions: str) -> Vec<Result<Message, Error>> {
+    let all: Vec<Result<Message, Error>> = []
+    for state in states { all.push(try message(jev.model, state, questions)) }
+    all
 }
 
 /// What came back with a status that means success.
@@ -99,6 +122,9 @@ priv fn send(jev: Jev, message: Message) -> Received needs { http.Client, std.sy
             .Err(error) => {
                 let spent = std.time.since(start, right_now())
                 let .Some(wait) = jev.retry.wait(error, retries, spent, dice()) else { fail error }
+                // With hardly any time left for the answer, this error says more than "timed out" would.
+                let rest = minus(minus(jev.retry.budget, spent), wait)
+                if rest < std.num.min(jev.timeout, std.time.seconds(1)) { fail error }
                 std.sys.Clock.sleep(wait)
             },
         }
@@ -121,43 +147,72 @@ priv fn send_all(jev: Jev, messages: Vec<Result<Message, Error>>, at_once: u64) 
     }
     let retries: u32 = 0
     while !open.is_empty() {
-        let reqs: Vec<http.ClientRequest> = []
-        for i in open {
-            let .Ok(message) = messages[i] else { continue }
-            // `http` counts the whole time from the start of the round, also while a request waits for its turn.
-            let turns = (open.len() - 1) / most + 1
-            match try request(jev, message, times(jev.timeout, turns), retries) {
-                .Ok(req) => {
-                    let timeout = req.timeout
-                    timeout.connect_ms = timeout.total_ms
-                    timeout.headers_ms = http_ms(jev.timeout)
-                    timeout.idle_ms = timeout.headers_ms
-                    reqs.push(req.with_timeout(timeout))
-                },
-                // It is about the key or the address, so it is the same for all of them.
-                .Err(error) => {
-                    for j in open { results[j] = .Err(error.clone()) }
-                    return results
-                },
-            }
-        }
         let roll = dice()
         let longest = NO_TIME
         let again: Vec<u64> = []
-        let answers = http.Client.execute_all(reqs, most)
-        for k in 0..open.len() {
-            let result = try received(answers[k].clone())
-            if result is .Err(error) && jev.retry.wait(error, retries, NO_TIME, roll) is .Some(wait) {
-                longest = std.num.max(longest, wait)
-                again.push(open[k])
+        // Why nobody answers, once that is clear. The rest of the round is not sent then.
+        let gone: Option<Error> = .None
+        let from: u64 = 0
+        while from < open.len() {
+            let to = std.num.min(from + most * TURNS, open.len())
+            let piece = open[from..to].to_vec()
+            from = to
+            let answers: Vec<Result<Received, Error>> = []
+            if gone is .Some(error) {
+                for _ in piece { answers.push(.Err(error.clone())) }
+            } else {
+                answers = try { send_piece(jev, messages, piece, most, retries)? } catch {
+                    // It is about the key or the address, so it is the same for all of them.
+                    error => {
+                        for i in open { results[i] = .Err(error.clone()) }
+                        return results
+                    },
+                }
+                gone = nobody(answers)
             }
-            results[open[k]] = result
+            for k in 0..piece.len() {
+                if answers[k] is .Err(error) && jev.retry.wait(error, retries, NO_TIME, roll) is .Some(wait) {
+                    longest = std.num.max(longest, wait)
+                    again.push(piece[k])
+                }
+                results[piece[k]] = answers[k].clone()
+            }
         }
         open = again
         if !open.is_empty() { std.sys.Clock.sleep(longest) }
         retries += 1
     }
     results
+}
+
+/// How many times `at_once` go to `http` together. It counts timeouts from the start of such a piece, so a
+/// long one would take as long to notice that nobody answers.
+priv const TURNS: u64 = 4
+
+priv fn send_piece(jev: Jev, messages: Vec<Result<Message, Error>>, piece: Vec<u64>, most: u64, retries: u32) -> Vec<Result<Received, Error>> needs { http.Client } fails { Error } {
+    let reqs: Vec<http.ClientRequest> = []
+    let turns = (piece.len() - 1) / most + 1
+    for i in piece {
+        let .Ok(message) = messages[i] else { continue }
+        let req = request(jev, message, times(jev.timeout, turns), retries)?
+        let timeout = req.timeout
+        timeout.connect_ms = timeout.total_ms
+        timeout.headers_ms = http_ms(jev.timeout)
+        timeout.idle_ms = timeout.headers_ms
+        reqs.push(req.with_timeout(timeout))
+    }
+    let answers: Vec<Result<Received, Error>> = []
+    for answer in http.Client.execute_all(reqs, most) { answers.push(try received(answer)) }
+    answers
+}
+
+/// The error of the last one, if none of them got an answer.
+priv fn nobody(answers: Vec<Result<Received, Error>>) -> Option<Error> {
+    let last: Option<Error> = .None
+    for answer in answers {
+        if answer is .Err(error) && error is .Network { .. } | .TimedOut { last = .Some(error.clone()) } else { return .None }
+    }
+    last
 }
 
 priv fn received(result: Result<http.ClientResponse, http.ClientError>) -> Received fails { Error } {
@@ -194,24 +249,45 @@ priv fn body_of(model: str, state: State, questions: str) -> str {
     "{\"state\":$about,\"model\":${std.json.encode(model)},\"questions\":$questions$rest}"
 }
 
-/// A body that is fit to be sent. With `eyes` it has to do with images, and the API wants a header for that.
-priv struct Message { body: str, eyes: bool }
+/// What is sent to `path`; without a body it is a GET. With `eyes` it has to do with images, and the API wants a header for that.
+priv struct Message { path: str = "/v1/systemone", body: str, eyes: bool }
 
 priv fn message(model: str, state: State, questions: str) -> Message fails { Error } {
+    check_state(state)?
     check_images(state, questions)?
     Message { body: body_of(model, state, questions), eyes: needs_eyes(state, questions) }
 }
 
-@derive(std.Json)
-priv struct WireReply<T> { answers: T, model: str, usage: Usage = Usage {} }
-
-/// Reads the body of a successful response.
-pub fn read_reply<T: std.Json>(body: str, request_id: Option<str>) -> Reply<T> fails { Error } {
-    let reply = try { std.json.decode<WireReply<T>>(body)? } catch {
-        bad => fail .Unexpected { why: "the answer doesn't fit the rubric: $bad" },
+/// Text that isn't one JSON value could add fields of its own to the request.
+priv fn check_state(state: State) fails { Error } {
+    let json = match state {
+        .Text { .. } => return,
+        .Json { json } => json,
+        .Pictured { json, .. } => json,
     }
-    match move reply {
-        WireReply { answers, model, usage } => Reply { answers, model, usage, request_id: request_id.clone() },
+    let fits = try {
+        let whole = std.json.Cursor.new(std.bytes.of_str(json))
+        whole.raw()?.len == json.trim().len() && whole.kind()? is .Object | .Array | .Str
+    } catch { std.json.Bad { .. } => false }
+    if !fits { fail .Setup { why: "the state is not one JSON object, array or text" } }
+}
+
+/// Reads the body of a successful response. An answer that is missing, of another kind, outside the options
+/// or outside its range is `Unexpected`.
+pub fn read_reply<T: Rubric + std.Json>(body: str, request_id: Option<str>) -> Reply<T> fails { Error } {
+    let whole = checked(questions_of<T>(), body, request_id)?
+    let answers = try { std.json.Cursor.new(std.bytes.of_str(body)).field("answers")?.decode<T>()? } catch {
+        bad => fail .Unexpected { why: "the answer doesn't fit the rubric: $bad", request_id: request_id.clone() },
+    }
+    Reply { answers, model: whole.model, usage: whole.usage, request_id: request_id.clone() }
+}
+
+/// `check_reply` with the id in its error, for a report to TypeSafe.
+priv fn checked(questions: str, body: str, request_id: Option<str>) -> Whole fails { Error } {
+    match try check_reply(questions, body) {
+        .Ok(whole) => whole.clone(),
+        .Err(.Unexpected { why, .. }) => fail .Unexpected { why: why.clone(), request_id: request_id.clone() },
+        .Err(error) => fail error.clone(),
     }
 }
 
@@ -220,17 +296,23 @@ priv fn request(jev: Jev, message: Message, total: std.time.Duration, retries: u
     if jev.key.expose().is_empty() { fail .Setup { why: "the API key is empty" } }
     let timeout = http.ClientTimeout.default()
     timeout.total_ms = http_ms(total)
-    let base = jev.base_url.strip_suffix("/") ?? jev.base_url
+    timeout.headers_ms = timeout.total_ms
+    timeout.idle_ms = timeout.total_ms
+    let base = jev.base_url.clone()
+    while base.ends_with("/") { base = base.strip_suffix("/") ?? "" }
     try {
-        let req = http.ClientRequest.post("$base/v1/systemone")
-            .with_json_body(message.body)
-            .with_timeout(timeout)
+        let url = "$base${message.path}"
+        let start = if message.body.is_empty() { http.ClientRequest.get(url) } else { http.ClientRequest.post(url).with_json_body(message.body) }
+        let req = start.with_timeout(timeout)
+        for (name, value) in jev.headers { req = req.with_header(name, value)? }
+        req = req
             .with_bearer(jev.key.expose())?
             .with_header("Accept", "application/json")?
             .with_header("User-Agent", "hlaut/0.1.0")?
+        if jev.long_context { req = req.with_header("TypeSafe-Danger-Zone-Long-Context", "true")? }
         if message.eyes { req = req.with_header("TypeSafe-Danger-Zone-Images", "true")? }
         if retries == 0 { req } else { req.with_header("X-TypeSafe-Retry-Count", "$retries")? }
-    } catch { _ => fail .Setup { why: "the API key has a character that isn't allowed" } }
+    } catch { _ => fail .Setup { why: "the API key or a header has a character that isn't allowed" } }
 }
 
 priv fn http_error(error: http.ClientError) -> Error {
@@ -244,7 +326,10 @@ priv fn http_error(error: http.ClientError) -> Error {
             _ => .Network { why: "$kind" },
         },
         // An answer arrived, but not one we can read: too large, or badly encoded.
-        .Response { kind, .. } => .Unexpected { why: "$kind" },
+        .Response { kind, status, .. } => if status >= 400 {
+            // The status is worth more than the page that came with it.
+            .Api { status, message: "$status ($kind)", request_id: .None, wait: .None }
+        } else { .Unexpected { why: "$kind" } },
     }
 }
 

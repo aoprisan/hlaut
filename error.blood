@@ -1,7 +1,7 @@
 /// What can go wrong, and what the server said about it.
 namespace hlaut
 
-/// Never holds the key or the state.
+/// Never holds the key or the state, unless the server's own message repeats some of it.
 @derive(Eq, Show)
 pub enum Error {
     /// The request was not sent.
@@ -13,8 +13,8 @@ pub enum Error {
     TimedOut
     /// The task that was waiting for the answer was cancelled.
     Cancelled
-    /// The server answered, but not with what the rubric asked for.
-    Unexpected { why: str }
+    /// The server answered, but not with what the questions asked for.
+    Unexpected { why: str, request_id: Option<str> = .None }
 }
 
 /// Whether the same request could work later: 408, 429 and every 5xx (529 is "overloaded").
@@ -31,6 +31,8 @@ pub fn error_message(status: u16, body: str) -> str {
     let found = try { find_message(std.json.Cursor.new(std.bytes.of_str(body)))? } catch { std.json.Bad { .. } => .None }
     if found is .Some(message) { return message.clone() }
     if body.trim().is_empty() { return "$status (no body)" }
+    // Such a body can repeat the whole request, so only its kind is told.
+    if is_json(body) { return "$status (${kind_of(body)})" }
     if body.len() <= 200 { body.clone() } else { "${body[0..body.floor_char_boundary(200)]}…" }
 }
 
@@ -48,20 +50,44 @@ priv fn find_message(body: std.json.Cursor) -> Option<str> fails { std.json.Bad 
     let all: Vec<str> = []
     while detail.next_elem()? is .Some(entry) {
         let path: Vec<str> = []
-        if entry.opt_field("loc")? is .Some(loc) {
+        if entry.kind()? != .Object { continue }
+        if entry.opt_field("loc")? is .Some(loc) && loc.kind()? == .Array {
             let parts = loc
             while parts.next_elem()? is .Some(part) {
-                let name = if part.kind()? == .Str { part.as_str()? } else { "${part.as_u64()?}" }
+                let name = match part.kind()? {
+                    .Str => part.as_str()?,
+                    .Number => std.text.from_utf8_lossy(part.raw()?),
+                    _ => continue,
+                }
                 if name != "body" { path.push(name) }
             }
         }
-        all.push("${std.text.join(path, ".")}: ${text_at(entry, "msg")? ?? ""}")
+        let .Some(text) = text_at(entry, "msg")? else { continue }
+        all.push(if path.is_empty() { text.clone() } else { "${std.text.join(path, ".")}: $text" })
     }
-    .Some(std.text.join(all, "; "))
+    if all.is_empty() { .None } else { .Some(std.text.join(all, "; ")) }
 }
 
 /// A field that is text; anything else is `.None`.
 priv fn text_at(from: std.json.Cursor, name: str) -> Option<str> fails { std.json.Bad } {
     let .Some(value) = from.opt_field(name)? else { return .None }
     if value.kind()? == .Str { .Some(value.as_str()?) } else { .None }
+}
+
+priv fn is_json(body: str) -> bool {
+    try {
+        let whole = std.json.Cursor.new(std.bytes.of_str(body))
+        whole.raw()?.len == body.trim().len()
+    } catch { std.json.Bad { .. } => false }
+}
+
+/// The `type` of an error without a message, if it is a short name.
+priv fn kind_of(body: str) -> str {
+    let found: Option<str> = try {
+        let whole = std.json.Cursor.new(std.bytes.of_str(body))
+        if whole.kind()? != .Object { return "no message" }
+        let inner: Option<std.json.Cursor> = if whole.opt_field("detail")? is .Some(detail) { .Some(detail) } else { whole.opt_field("error")? }
+        if inner is .Some(detail) && detail.kind()? == .Object { text_at(detail, "type")? } else { .None }
+    } catch { std.json.Bad { .. } => .None }
+    if found is .Some(name) && name.len() <= 60 && !name.contains(" ") { name.clone() } else { "no message" }
 }

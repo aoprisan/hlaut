@@ -38,7 +38,7 @@ test "answers become a value of the rubric" {
     assert reply.answers.frustration.value == 1.035
     assert reply.answers.urgent.is_yes(0.8)
     assert reply.model == "jev-1.14.0"
-    assert reply.usage.input_tokens == 312
+    assert reply.usage.input_tokens == .Some(312)
     assert reply.request_id == .Some("req_1")
 }
 

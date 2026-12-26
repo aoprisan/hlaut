@@ -45,6 +45,12 @@ test "the message of an error body" {
         (r#"{"message":"c"}"#, "c"),
         (r#"{"detail":"d"}"#, "d"),
         (r#"{"detail":{"message":"e"}}"#, "e"),
+        (r#"{"detail":[{"loc":["body","questions",0,"x"],"msg":"m"},{"loc":["body"],"msg":"n"},{"loc":7}]}"#, "questions.0.x: m; n"),
+        // Without a message, a body could show what was sent.
+        (r#"{"detail":{"type":"max_tokens_exceeded","input":"my secret"}}"#, "529 (max_tokens_exceeded)"),
+        (r#"{"detail":[{"input":"my secret"}]}"#, "529 (no message)"),
+        (r#"{"detail":[]}"#, "529 (no message)"),
+        (r#"["my secret"]"#, "529 (no message)"),
         ("Overloaded", "Overloaded"),
         ("", "529 (no body)"),
     ] { assert error_message(529, body) == message }
@@ -59,4 +65,69 @@ test "without a key nothing is sent" {
 
 test "the key is not shown" {
     assert !"${Jev.new("sk-secret").key}".contains("secret")
+}
+
+test "the models can be listed" {
+    provide { http.Client.Stub(.empty()), std.sys.Clock.Test, std.sys.Random.Fixed } {
+        http.ClientStubCtrl.on_get("/v1/models", 200, r#"{"models":[{"name":"jev-latest","description":"The latest","release_date":"2026-10-22T02:00:00+00:00","new":1}]}"#)
+        assert Jev.new("k").models()? == [Model { name: "jev-latest", description: "The latest", release_date: "2026-10-22T02:00:00+00:00" }]
+        let sent = http.ClientStubCtrl.requests()
+        assert sent[0].method == .Get
+        assert sent[0].body is .Empty
+        assert sent[0].headers.get("Authorization") == .Some("Bearer k")
+        http.ClientStubCtrl.on_get("/v1/models", 200, "[]")
+    }
+}
+
+test "a long context has to be asked for" {
+    provide { http.Client.Stub(.empty()), std.sys.Clock.Test, std.sys.Random.Fixed } {
+        http.ClientStubCtrl.on_post("/v1/systemone", 200, YES)
+        let jev = Jev.new("k")
+        let _ = jev.ask<Damage>(.Text { text: "x" })?
+        jev.long_context = true
+        let _ = jev.ask<Damage>(.Text { text: "x" })?
+        let sent = http.ClientStubCtrl.requests()
+        assert sent[0].headers.get("TypeSafe-Danger-Zone-Long-Context") is .None
+        assert sent[1].headers.get("TypeSafe-Danger-Zone-Long-Context") == .Some("true")
+    }
+}
+
+test "the timeout, the address and more headers reach the request" {
+    provide { http.Client.Stub(.empty()), std.sys.Clock.Test, std.sys.Random.Fixed } {
+        http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 200, body: std.bytes.of_str(YES) }))
+        let jev = Jev.new("k")
+        jev.base_url = "https://gateway.example/jev//"
+        jev.timeout = std.time.seconds(120)
+        jev.retry.budget = std.time.seconds(600)
+        jev.headers.push(("cf-aig-authorization", "Bearer other"))
+        jev.headers.push(("Authorization", "Bearer wrong"))
+        let _ = jev.ask<Damage>(.Text { text: "x" })?
+        let sent = http.ClientStubCtrl.requests()[0].clone()
+        assert sent.url == "https://gateway.example/jev/v1/systemone"
+        assert sent.timeout.total_ms == 120_000 && sent.timeout.headers_ms == 120_000 && sent.timeout.idle_ms == 120_000
+        assert sent.headers.get("cf-aig-authorization") == .Some("Bearer other")
+        assert sent.headers.get("Authorization") == .Some("Bearer k")
+        jev.headers.push(("bad\nname", "x"))
+        assert (try jev.ask<Damage>(.Text { text: "x" })) is .Err(.Setup { .. })
+    }
+}
+
+test "a state that isn't one JSON value is not sent" {
+    provide { http.Client.Stub(.empty()), std.sys.Clock.Test, std.sys.Random.Fixed } {
+        http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 200, body: std.bytes.of_str(YES) }))
+        for json in ["", "{\"a\":", "1", "null", "{},\"assets\":{}", "{\"x\":1},\"state\":{\"secret\":2}"] {
+            let result = try Jev.new("k").ask<Damage>(.Json { json: json.clone() })
+            assert result is .Err(.Setup { why }) && !why.contains("secret")
+        }
+        assert http.ClientStubCtrl.request_count() == 0
+        for json in [" {\"a\":1}\n", "[1]", "\"text\""] { let _ = Jev.new("k").ask<Damage>(.Json { json: json.clone() })? }
+    }
+}
+
+test "how much was used may be missing or odd" {
+    let cases: Vec<(str, Option<u64>)> = [("null", .None), ("{}", .None), ("7", .None), ("{\"input_tokens\":null}", .None), ("{\"input_tokens\":-1}", .None), ("{\"input_tokens\":5}", .Some(5))]
+    for (text, count) in cases {
+        let reply = read_reply<Damage>(YES.replace("\"usage\":{}", "\"usage\":$text"), .None)?
+        assert reply.usage == Usage { input_tokens: count }
+    }
 }

@@ -35,6 +35,11 @@ class Fake(BaseHTTPRequestHandler):
     # Otherwise the last piece of each answer waits for the client's acknowledgement, 40 ms.
     disable_nagle_algorithm = True
 
+    def do_GET(self):
+        assert self.path == "/v1/models", self.path
+        assert self.headers["Authorization"].startswith("Bearer ")
+        self.reply(200, {"models": [{"name": "fake", "description": "A stand-in", "release_date": "2026-01-01T00:00:00+00:00"}]})
+
     def do_POST(self):
         global seen
         seen += 1
@@ -53,6 +58,9 @@ class Fake(BaseHTTPRequestHandler):
         out = {"model": "fake", "answers": {k: answer(q) for k, q in body["questions"].items()}, "usage": {"input_tokens": 1, "output_tokens": 1}}
         if status != 200:
             out = {"detail": "made-up error"}
+        self.reply(status, out)
+
+    def reply(self, status, out):
         data = json.dumps(out).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")

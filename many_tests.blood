@@ -48,6 +48,21 @@ test "many states come back in their order, each with its own result" {
     }
 }
 
+test "if nobody answers, the rest is not sent" {
+    provide { http.Client.Stub(.empty()), std.sys.Clock.Test, Dice0 } {
+        http.ClientStubCtrl.set_default_reply(.Some(.Err { kind: .Timeout { phase: .Connect } }))
+        let states: Vec<State> = []
+        for i in 0..100 { states.push(.Text { text: "$i" }) }
+        let all = Jev.new("k").ask_all<Damage>(states, 4)
+        assert all.len() == 100
+        for result in all { assert result == .Err(.TimedOut) }
+        // A piece of 16 in each of the three rounds, and never more than four timeouts to connect.
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 48
+        for req in sent { assert req.timeout.connect_ms == 40_000 }
+    }
+}
+
 test "no states, no key and no `at_once` don't break it" {
     provide { http.Client.Stub(.empty()), std.sys.Clock.Test, Dice0, Desk } {
         assert Jev.new("k").ask_all<Damage>([], 4).is_empty()
@@ -57,5 +72,21 @@ test "no states, no key and no `at_once` don't break it" {
         assert all.len() == 2
         for result in all { assert result == .Err(.Setup { why: "the API key is empty" }) }
         assert http.ClientStubCtrl.request_count() == 1
+    }
+}
+
+test "a form goes to many states as well" {
+    provide { http.Client.Stub(.empty()), std.sys.Clock.Test, Dice0, Desk } {
+        let form = Form.new()
+        form.yes("damaged", "The product is damaged")
+        let all = Jev.new("k").ask_form_all(form, about(["one", "wrong", "busy"]), 4)
+        assert all[0] is .Ok(reply) && (try reply.answers.get("damaged")) is .Ok(.Yes { answer }) && answer.probability == 0.1
+        assert all[1] is .Err(.Api { status: 422, .. })
+        assert all[2].is_ok()
+        assert http.ClientStubCtrl.request_count() == 4
+        let bad = Jev.new("k").ask_form_all(Form.new(), about(["one", "two"]), 4)
+        assert bad.len() == 2
+        for result in bad { assert result is .Err(.Setup { .. }) }
+        assert http.ClientStubCtrl.request_count() == 4
     }
 }

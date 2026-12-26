@@ -166,3 +166,17 @@ test "negative waits count as none, and the longest budget doesn't overflow" {
     assert retry.wait(.TimedOut, 50, ms(0), 255) == .Some(ms(0))
     assert retry.wait(failed(429, .Some(ms(std.u64.MAX))), 0, ms(5), 0) == .None
 }
+
+test "a last try without time for an answer is not made" {
+    let played = play([step(429, [("retry-after", "29.5")]), step(200, [])])
+    assert played.result is .Err(.Api { status: 429, wait: .Some(_), .. })
+    assert played.sent == 1
+    assert played.ms == 0
+}
+
+test "an error page that is too large keeps its status" {
+    let page = http.ClientError.Response {
+        method: .Post, url: "", status: 529, headers: http.ClientHeaders.new(), body: [], kind: .BodyTooLarge { seen: 2, max: 1 },
+    }
+    assert http_error(page) is .Api { status: 529, .. }
+}

@@ -28,7 +28,7 @@ test "what is recorded plays back without the network" {
         provide { Replay("answers") } {
             let jev = Jev.new("any")
             let reply = jev.ask<Urgency>(.Text { text: PAYOUT })?
-            assert reply == Reply { answers: Urgency { is_urgent: Yes { probability: 0.97 } }, model: "jev-1.14.0", usage: Usage { input_tokens: 20 }, request_id: .None }
+            assert reply == Reply { answers: Urgency { is_urgent: Yes { probability: 0.97 } }, model: "jev-1.14.0", usage: Usage { input_tokens: .Some(20) }, request_id: .None }
             let all = jev.ask_all<Urgency>([.Text { text: "b" }, .Text { text: "never asked" }], 2)
             assert all[0].is_ok()
             assert all[1] is .Err(.Setup { why }) && why.contains("no recording at answers/") && !why.contains("never asked")
@@ -45,7 +45,7 @@ test "only an answer that succeeded is recorded, and it is asked for in the end"
         let _ = Jev.new("k").ask<Damage>(.Text { text: "x" })?
         assert std.sys.Fs.list("answers")?.len() == 1
     }
-    for (status, body) in [(400u16, "{}"), (200, "<html>"), (200, "")] {
+    for (status, body) in [(400u16, "{}"), (200, "<html>"), (200, ""), (200, "{\"oops\":1}"), (200, YES.replace("0.9", "90")), (200, YES.replace("damaged", "other"))] {
         provide { std.sys.MemFs, http.Client.Stub(.empty()), std.sys.Clock.Test, std.sys.Random.Fixed, Record("answers") } {
             http.ClientStubCtrl.on_post("/v1/systemone", status, body)
             assert (try Jev.new("k").ask<Damage>(.Text { text: "x" })).is_err()
@@ -68,12 +68,44 @@ test "a body is read in pieces" {
     provide { std.sys.MemFs, Replay("answers") } {
         std.sys.Fs.make_dir_all("answers")?
         std.sys.Fs.write(recording_path("answers", "{}"), std.bytes.of_str("12345"))?
-        let opened = http.Client.open(http.ClientRequest.post("https://a/b").with_json_body("{}"))?
+        // Often enough that the places are used again.
+        for _ in 0..5 { assert http.Client.execute(question_request("{}"))?.bytes().len() == 5 }
+        let opened = http.Client.open(question_request("{}"))?
         let (status, _, handle) = opened.into_parts()
         defer http.Client.close_body_quiet(move handle)
         assert status == 200
         assert http.Client.read_body(mut handle, 3)? == http.ClientBodyChunk { data: std.bytes.of_str("123"), done: false }
         assert http.Client.read_body(mut handle, 3)? == http.ClientBodyChunk { data: std.bytes.of_str("45"), done: true }
         assert http.Client.read_body(mut handle, 3)? == http.ClientBodyChunk { data: [], done: true }
+    }
+}
+
+priv fn question_request(body: str) -> http.ClientRequest { http.ClientRequest.post("https://a/v1/systemone").with_json_body(body) }
+
+test "an answer that doesn't fit leaves the recording that was there" {
+    provide { std.sys.MemFs, http.Client.Stub(.empty()), std.sys.Clock.Test, std.sys.Random.Fixed, Record("answers") } {
+        let jev = Jev.new("k")
+        for (body, fits) in [(YES, true), ("{\"oops\":1}", false)] {
+            http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 200, body: std.bytes.of_str(body) }))
+            assert (try jev.ask<Damage>(.Text { text: "x" })).is_ok() == fits
+        }
+        let path = recording_path("answers", request_body<Damage>("jev-latest", .Text { text: "x" }))
+        assert std.sys.Fs.read_text(path)? == "$YES\n"
+    }
+}
+
+test "requests to others are neither recorded nor played back" {
+    provide { std.sys.MemFs, http.Client.Stub(.empty()) } {
+        let token = http.ClientRequest.get("https://other.example/token")
+        provide { Record("answers") } {
+            http.ClientStubCtrl.set_default_reply(.Some(.Ok { status: 200, body: std.bytes.of_str("{\"token\":\"secret\"}") }))
+            assert http.Client.execute(token)?.is_ok()
+            assert http.Client.execute(http.ClientRequest.post("https://other.example/x").with_json_body("{}"))?.is_ok()
+            for result in http.Client.execute_all([token.clone(), token.clone()], 2) { assert result.is_ok() }
+            assert !std.sys.Fs.exists("answers")?
+        }
+        provide { Replay("answers") } {
+            assert (try http.Client.execute(token)) is .Err(.Request { kind: .InvalidUrl { detail }, .. }) && detail.contains("only questions to Jev")
+        }
     }
 }
