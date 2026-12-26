@@ -51,6 +51,15 @@ let reply = jev.ask_form(form, state)?
 if reply.answers.get("spam")? is .Yes { answer } && answer.is_yes(0.9) { .. }
 ```
 
+Images are **experimental** at TypeSafe, and untried here. The model sees one wherever its name stands:
+
+```blood
+let photo = hlaut.Image.new("office", bytes)?  // PNG or JPEG
+let state = hlaut.State.Pictured { json: r#"{"photo": "office"}"#, images: [photo] }
+```
+
+A field of type `hlaut.Region` asks where something is in an image.
+
 For tests, or to run something again for free, keep the answers in files:
 
 ```blood

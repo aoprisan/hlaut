@@ -356,7 +356,7 @@ or not [docs].
 | `jev-1.14.0` | versioned | text, images, noul/choice/score/box |
 | `jev-1.13.0` | versioned | text, images, noul/choice/score |
 
-## 8. Images and box questions (out of scope for v0.1)
+## 8. Images and box questions (experimental)
 
 Recorded so the request/response types leave room for them.
 

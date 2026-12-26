@@ -24,6 +24,7 @@ A client for Jev, TypeSafe's System One model, in Blood. A struct is the set of 
 - `rubric.blood`: the derives `Rubric` and `Options`. They only write the questions; `std.Json` reads the answers.
 - `client.blood`: `Jev`, `ask`, and the only code that touches `http.Client`.
 - `retry.blood`: `Retry`. `Retry.wait_ms` decides whether and how long to wait, and is pure.
+- `image.blood`: `Image` and `Region`, experimental and never tried with the real API.
 - `record.blood`: the layers `Record` and `Replay` over `http.Client`, and where a recording is kept.
 - `form.blood`: `Form` and `Answer`, for questions known only at run time. Pure but for `Jev.ask_form`.
 - `error.blood`: `Error`, and the message in an error body.

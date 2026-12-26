@@ -38,6 +38,8 @@ pub enum State {
     Text { text: str }
     /// An object or array, already encoded: `.Json { json: std.json.encode(order) }`.
     Json { json: str }
+    /// The same with images: `.Pictured { json: r#"{"photo":"office"}"#, images: [image] }`. Experimental.
+    Pictured { json: str, images: Vec<Image> }
 }
 
 @derive(std.Json, Copy, Eq, Show, std.Default)
@@ -55,7 +57,7 @@ pub struct Reply<T> {
 
 /// Asks every question of `T` about `state`. Tries again after an error that can pass, as `jev.retry` says.
 pub fn Jev.ask<T: Rubric + std.Json>(jev: Jev, state: State) -> Reply<T> needs { http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
-    let sent = send(jev, request_body<T>(jev.model, state))?
+    let sent = send(jev, message(jev.model, state, questions_of<T>())?)?
     read_reply<T>(sent.body, sent.request_id)?
 }
 
@@ -69,10 +71,11 @@ pub fn Jev.ask<T: Rubric + std.Json>(jev: Jev, state: State) -> Reply<T> needs {
 /// The program has to provide `http.Client.Live` or `http.Client.Reactor`. With `http.ClientFetch` it works
 /// too, but one after the other.
 pub fn Jev.ask_all<T: Rubric + std.Json>(jev: Jev, states: Vec<State>, at_once: u64) -> Vec<Result<Reply<T>, Error>> needs { http.Client, std.sys.Clock, std.sys.Random } {
-    let bodies: Vec<str> = []
-    for state in states { bodies.push(request_body<T>(jev.model, state)) }
+    let questions = questions_of<T>()
+    let messages: Vec<Result<Message, Error>> = []
+    for state in states { messages.push(try message(jev.model, state, questions)) }
     let replies: Vec<Result<Reply<T>, Error>> = []
-    for sent in send_all(jev, bodies, at_once) {
+    for sent in send_all(jev, messages, at_once) {
         replies.push(match sent {
             .Ok(got) => try read_reply<T>(got.body, got.request_id),
             .Err(error) => .Err(error.clone()),
@@ -85,14 +88,14 @@ pub fn Jev.ask_all<T: Rubric + std.Json>(jev: Jev, states: Vec<State>, at_once: 
 priv struct Received { body: str, request_id: Option<str> }
 
 /// Sends it, and again after an error that can pass.
-priv fn send(jev: Jev, body: str) -> Received needs { http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
+priv fn send(jev: Jev, message: Message) -> Received needs { http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
     let start = std.sys.Clock.now()
     let retries: u32 = 0
     loop {
         // Rounded down, so that the time left is never 0 for a try that `wait_ms` allowed.
         let spent = (std.sys.Clock.now() - start) / 1_000_000
         let left = std.u64.saturating_sub(jev.retry.budget_ms, spent)
-        let req = request(jev, body, std.num.min(jev.timeout_ms, left), retries)?
+        let req = request(jev, message, std.num.min(jev.timeout_ms, left), retries)?
         match try { received(try http.Client.execute(req))? } {
             .Ok(done) => return done,
             .Err(error) => {
@@ -105,21 +108,27 @@ priv fn send(jev: Jev, body: str) -> Received needs { http.Client, std.sys.Clock
     }
 }
 
-priv fn send_all(jev: Jev, bodies: Vec<str>, at_once: u64) -> Vec<Result<Received, Error>> needs { http.Client, std.sys.Clock, std.sys.Random } {
+priv fn send_all(jev: Jev, messages: Vec<Result<Message, Error>>, at_once: u64) -> Vec<Result<Received, Error>> needs { http.Client, std.sys.Clock, std.sys.Random } {
     let most = std.num.clamp(at_once, 1, http.CLIENT_DEFAULT_BATCH_CONNS_PER_HOST)
     let results: Vec<Result<Received, Error>> = []
     let open: Vec<u64> = []
-    for i in 0..bodies.len() {
-        results.push(.Err(.Cancelled))
-        open.push(i)
+    for i in 0..messages.len() {
+        match messages[i] {
+            .Ok(_) => {
+                results.push(.Err(.Cancelled))
+                open.push(i)
+            },
+            .Err(error) => results.push(.Err(error.clone())),
+        }
     }
     let retries: u32 = 0
     while !open.is_empty() {
         let reqs: Vec<http.ClientRequest> = []
         for i in open {
+            let .Ok(message) = messages[i] else { continue }
             // `http` counts the whole time from the start of the round, also while a request waits for its turn.
             let turns = (open.len() - 1) / most + 1
-            match try request(jev, bodies[i], std.u64.saturating_mul(jev.timeout_ms, turns), retries) {
+            match try request(jev, message, std.u64.saturating_mul(jev.timeout_ms, turns), retries) {
                 .Ok(req) => {
                     let timeout = req.timeout
                     timeout.connect_ms = timeout.total_ms
@@ -181,9 +190,22 @@ priv fn dice() -> u8 needs { std.sys.Random } {
 pub fn request_body<T: Rubric>(model: str, state: State) -> str { body_of(model, state, questions_of<T>()) }
 
 priv fn body_of(model: str, state: State, questions: str) -> str {
-    let about = match state { .Text { text } => std.json.encode(text), .Json { json } => json.clone() }
+    let (about, assets) = match state {
+        .Text { text } => (std.json.encode(text), ""),
+        .Json { json } => (json.clone(), ""),
+        .Pictured { json, images } => (json.clone(), assets_json(images)),
+    }
     // In this order, a recording has the same name as in the Rust client.
-    "{\"state\":$about,\"model\":${std.json.encode(model)},\"questions\":$questions}"
+    let rest = if assets.is_empty() { "" } else { ",\"assets\":$assets" }
+    "{\"state\":$about,\"model\":${std.json.encode(model)},\"questions\":$questions$rest}"
+}
+
+/// A body that is fit to be sent. With `eyes` it has to do with images, and the API wants a header for that.
+priv struct Message { body: str, eyes: bool }
+
+priv fn message(model: str, state: State, questions: str) -> Message fails { Error } {
+    check_images(state, questions)?
+    Message { body: body_of(model, state, questions), eyes: needs_eyes(state, questions) }
 }
 
 @derive(std.Json)
@@ -200,7 +222,7 @@ pub fn read_reply<T: std.Json>(body: str, request_id: Option<str>) -> Reply<T> f
 }
 
 /// `retries` counts the tries before this one.
-priv fn request(jev: Jev, body: str, total_ms: u64, retries: u32) -> http.ClientRequest fails { Error } {
+priv fn request(jev: Jev, message: Message, total_ms: u64, retries: u32) -> http.ClientRequest fails { Error } {
     if jev.key.expose().is_empty() { fail .Setup { why: "the API key is empty" } }
     let timeout = http.ClientTimeout.default()
     // To `http` a 0 means "no limit".
@@ -208,11 +230,12 @@ priv fn request(jev: Jev, body: str, total_ms: u64, retries: u32) -> http.Client
     let base = jev.base_url.strip_suffix("/") ?? jev.base_url
     try {
         let req = http.ClientRequest.post("$base/v1/systemone")
-            .with_json_body(body)
+            .with_json_body(message.body)
             .with_timeout(timeout)
             .with_bearer(jev.key.expose())?
             .with_header("Accept", "application/json")?
             .with_header("User-Agent", "hlaut/0.1.0")?
+        if message.eyes { req = req.with_header("TypeSafe-Danger-Zone-Images", "true")? }
         if retries == 0 { req } else { req.with_header("X-TypeSafe-Retry-Count", "$retries")? }
     } catch { _ => fail .Setup { why: "the API key has a character that isn't allowed" } }
 }

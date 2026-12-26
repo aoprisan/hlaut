@@ -9,7 +9,7 @@ The seed has the derives, the encoding, the decoding and the requests. It has no
 4. **Many at once.** Done: ADR 0005. `ask_all<T>(states)` over `http.Client.execute_all`, one `Result` per state, in order. Measure it on a local server.
 5. **Record and replay.** Done: ADR 0006. A layer over `http.Client` that saves responses to a file and plays them back, as the Rust and Scala clients do. Never save the key.
 6. **Questions known only at run time.** Done: ADR 0007. An untyped request and reply, for a rubric that comes from a file.
-7. **Images and `box`.** `docs/wire.md` section 8. Experimental in the API, so mark it so here.
+7. **Images and `box`.** Built but never tried with the API: ADR 0008. `docs/wire.md` section 8. Experimental in the API, so mark it so here.
 8. **Release.** README, a second example (review a battery dispatch plan, as in zig-jev), `CHANGELOG.md`, tag `v0.1.0`, then the awesome-blood lists.
 
 Out of scope: making decisions from the probabilities, and any other model provider.

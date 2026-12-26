@@ -1,7 +1,7 @@
 /// Turns your own types into questions. Doc comments are the text the model reads.
 namespace hlaut
 
-/// A struct whose fields are the questions: each one a `Yes`, a `Choice` or a `Score`.
+/// A struct whose fields are the questions: each one a `Yes`, a `Choice`, a `Score` or a `Region`.
 /// The doc comment of a field is the question, so a field without one is refused.
 @deriver(derive_rubric, attr_owner: std.Json, uses: [Question, push_text])
 pub trait Rubric {

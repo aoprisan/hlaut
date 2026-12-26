@@ -12,6 +12,8 @@ pub enum Answer {
     Yes { answer: Yes }
     Choice { answer: Choice<str> }
     Score { answer: Score<str> }
+    /// Where something is in an image. Experimental.
+    Region { answer: Region }
     /// To a kind of question that is newer than this package, as JSON.
     Other { json: str }
 }
@@ -49,6 +51,9 @@ pub fn Form.score(mut form: Form, name: str, ask: str, levels: Vec<str>) {
     form.questions.push((name.clone(), score_json(ask, levels)))
 }
 
+/// Experimental, see `Region`.
+pub fn Form.region(mut form: Form, name: str, ask: str) { form.add<Region>(name, ask) }
+
 /// Any other question, as JSON.
 pub fn Form.raw(mut form: Form, name: str, json: str) { form.questions.push((name.clone(), json.clone())) }
 
@@ -69,7 +74,7 @@ pub fn Form.to_json(form: Form) -> str {
 /// kind, or an option that wasn't there is `Unexpected`, as it is for a rubric.
 pub fn Jev.ask_form(jev: Jev, form: Form, state: State) -> Reply<Map<str, Answer>> needs { http.Client, std.sys.Clock, std.sys.Random } fails { Error } {
     form.check()?
-    let sent = send(jev, body_of(jev.model, state, form.to_json()))?
+    let sent = send(jev, message(jev.model, state, form.to_json())?)?
     form.read(sent.body, sent.request_id)?
 }
 
@@ -103,6 +108,7 @@ priv fn answer_at(name: str, question: std.json.Cursor, answer: std.json.Cursor)
             .Choice { answer: chosen }
         },
         "score" => .Score { answer: answer.decode<Score<str>>()? },
+        "box" => .Region { answer: answer.decode<Region>()? },
         _ => .Other { json: raw_text(answer)? },
     }
 }
