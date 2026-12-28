@@ -82,7 +82,7 @@ A doc comment is part of the program here: change it, and you ask a different qu
 ```blood
 Package {
     name: "app"
-    toolchain: "0.0.23"
+    toolchain: "0.0.25"
     deps: [
         Dep { name: "hlaut", source: .Git { url: "https://github.com/aoprisan/hlaut.git", tag: "v0.1.0" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
