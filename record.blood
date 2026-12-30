@@ -1,6 +1,6 @@
 /// Keeps answers in files and plays them back, for tests and for repeated runs that cost nothing.
 ///
-///     provide { http.Client.Live, hlaut.Record("answers") } { .. }
+///     provide { tls.Unaudited, http.Client.Live, hlaut.Record("answers") } { .. }
 ///     provide { hlaut.Replay("answers") } { .. }
 ///
 /// One file for each request: `<sha256 of its body>.json`, with the body of the answer. The key and all

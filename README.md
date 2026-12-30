@@ -67,8 +67,8 @@ A field of type `hlaut.Region` asks where something is in an image. [`examples/p
 For tests, or to run something again for free, keep the answers in files:
 
 ```blood
-provide { http.Client.Live, hlaut.Record("answers") } { .. }  // asks, and keeps what comes back
-provide { hlaut.Replay("answers") } { .. }                    // never touches the network
+provide { tls.Unaudited, http.Client.Live, hlaut.Record("answers") } { .. }  // asks, and keeps what comes back
+provide { hlaut.Replay("answers") } { .. }                                   // never touches the network
 ```
 
 The files never hold your key or the state, and only answers from Jev that fit their questions are kept. A text has the same file name in [the Rust client](https://github.com/aoprisan/typesafe-ai-rust-sdk). JSON has it only if you write it without spaces and with its keys in alphabetical order, since that client sorts them and this one sends what you wrote.
@@ -82,18 +82,20 @@ A doc comment is part of the program here: change it, and you ask a different qu
 ```blood
 Package {
     name: "app"
-    toolchain: "0.0.26"
+    toolchain: "0.0.27"
     deps: [
         Dep { name: "hlaut", source: .Git { url: "https://github.com/aoprisan/hlaut.git", tag: "v0.1.0" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
     ]
     grants: [
-        Grant { via: ["hlaut", "http", "schedule"], caps: [.Clock] }
-        Grant { via: ["hlaut", "http", "tls"], caps: [.Fs] }
-        Grant { via: ["hlaut", "http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { source: .Blood, via: ["hlaut", "http", "schedule"], caps: [.Clock] }
+        Grant { source: .Blood, via: ["hlaut", "http", "tls.io"], caps: [.Fs, .Net] }
     ]
 }
 ```
+
+Since 0.0.27 you choose the TLS: provide `tls.Unaudited`, Blood's own, next to `http.ClientFetch` or `http.Client.Live`, as in [`examples/`](examples).
 
 ## Work on it
 
