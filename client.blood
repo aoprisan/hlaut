@@ -322,7 +322,7 @@ priv fn request(jev: Jev, message: Message, total: std.time.Duration, retries: u
         req = req
             .with_bearer(jev.key.expose())?
             .with_header("Accept", "application/json")?
-            .with_header("User-Agent", "hlaut/0.1.0")?
+            .with_header("User-Agent", "hlaut/0.2.0")?
         if jev.long_context { req = req.with_header("TypeSafe-Danger-Zone-Long-Context", "true")? }
         if message.eyes { req = req.with_header("TypeSafe-Danger-Zone-Images", "true")? }
         if retries == 0 { req } else { req.with_header("X-TypeSafe-Retry-Count", "$retries")? }
